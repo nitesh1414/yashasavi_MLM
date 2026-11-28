@@ -24,10 +24,10 @@ require __DIR__ . '/../includes/dash_header.php';
 ?>
 
 <div class="stat-grid">
-    <div class="stat-card"><div class="st-ico">🤝</div><div><b><?= money($earn['sponsor']) ?></b><span>Direct Sponsor Income</span></div></div>
-    <div class="stat-card teal"><div class="st-ico">💠</div><div><b><?= money($earn['binary']) ?></b><span>Matching Pair Income</span></div></div>
-    <div class="stat-card blue"><div class="st-ico">⚖️</div><div><b><?= money($earn['sponsor_matching']) ?></b><span>Placement Child First-Match Bonus</span></div></div>
-    <div class="stat-card gold"><div class="st-ico">🏅</div><div><b><?= money($earn['rank']) ?></b><span>Rank Rewards (<?= number_format((float)$u['reward_points']) ?> P)</span></div></div>
+    <div class="stat-card"><div class="st-ico"><i class="fas fa-user-plus" aria-hidden="true"></i></div><div><span>Direct Sponsor Income</span><b><?= money($earn['sponsor']) ?></b></div></div>
+    <div class="stat-card teal"><div class="st-ico"><i class="fas fa-code-branch" aria-hidden="true"></i></div><div><span>Matching Pair Income</span><b><?= money($earn['binary']) ?></b></div></div>
+    <div class="stat-card blue"><div class="st-ico"><i class="fas fa-balance-scale" aria-hidden="true"></i></div><div><span>Placement Child First-Match Bonus</span><b><?= money($earn['sponsor_matching']) ?></b></div></div>
+    <div class="stat-card gold"><div class="st-ico"><i class="fas fa-medal" aria-hidden="true"></i></div><div><span>Rank Rewards (<?= number_format((float)$u['reward_points']) ?> P)</span><b><?= money($earn['rank']) ?></b></div></div>
 </div>
 
 <div class="card">

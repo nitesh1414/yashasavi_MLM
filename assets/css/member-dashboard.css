@@ -1,7 +1,5 @@
 /* Member dashboard overview — scoped so other panel pages keep their layout. */
 body.member-dashboard-page { background: #f4f7f5; color: #173427; }
-.member-dashboard-page .topbar { background: #fff; border-bottom: 1px solid #e5ece7; min-height: 62px; }
-.member-dashboard-page .topbar .page-title { color: #163d2d; font-weight: 600; }
 .member-dashboard-page .content-inner { padding: 0; }
 .member-dashboard { max-width: 1640px; margin: 0 auto; }
 .member-dashboard a { text-decoration: none; }

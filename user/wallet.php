@@ -26,11 +26,11 @@ require __DIR__ . '/../includes/dash_header.php';
 ?>
 
 <div class="stat-grid">
-    <div class="stat-card"><div class="st-ico">👛</div><div><b><?= money($u['wallet_balance']) ?></b><span>Wallet Balance<br>(includes reserved)</span></div></div>
-    <div class="stat-card gold"><div class="st-ico">📅</div><div><b><?= money($reserved) ?></b><span>Reserved for weekly payouts</span></div></div>
-    <div class="stat-card teal"><div class="st-ico">💳</div><div><b><?= money($spendable) ?></b><span>Available to spend</span></div></div>
-    <div class="stat-card gold"><div class="st-ico">💰</div><div><b><?= money($u['total_earned']) ?></b><span>Total Earned (all time)</span></div></div>
-    <div class="stat-card red"><div class="st-ico">🏦</div><div><b><?= money($u['total_withdrawn']) ?></b><span>Total Withdrawn</span></div></div>
+    <div class="stat-card"><div class="st-ico"><i class="fas fa-wallet" aria-hidden="true"></i></div><div><span>Wallet Balance<br>(includes reserved)</span><b><?= money($u['wallet_balance']) ?></b></div></div>
+    <div class="stat-card gold"><div class="st-ico"><i class="fas fa-calendar-alt" aria-hidden="true"></i></div><div><span>Reserved for weekly payouts</span><b><?= money($reserved) ?></b></div></div>
+    <div class="stat-card teal"><div class="st-ico"><i class="fas fa-credit-card" aria-hidden="true"></i></div><div><span>Available to spend</span><b><?= money($spendable) ?></b></div></div>
+    <div class="stat-card gold"><div class="st-ico"><i class="fas fa-coins" aria-hidden="true"></i></div><div><span>Total Earned (all time)</span><b><?= money($u['total_earned']) ?></b></div></div>
+    <div class="stat-card red"><div class="st-ico"><i class="fas fa-university" aria-hidden="true"></i></div><div><span>Total Withdrawn</span><b><?= money($u['total_withdrawn']) ?></b></div></div>
 </div>
 
 <div class="card">

@@ -37,10 +37,10 @@ require __DIR__ . '/../includes/dash_header.php';
 ?>
 
 <div class="stat-grid">
-    <div class="stat-card"><div class="st-ico">👥</div><div><b><?= $stats['users'] ?></b><span>Distributors (<?= $stats['active_users'] ?> active)</span></div></div>
-    <div class="stat-card teal"><div class="st-ico">📦</div><div><b><?= $stats['orders'] ?></b><span>Orders (<?= $stats['pending_orders'] ?> pending)</span></div></div>
-    <div class="stat-card gold"><div class="st-ico">💠</div><div><b><?= bv($stats['sales_bv']) ?></b><span>Business Volume (approved)</span></div></div>
-    <div class="stat-card blue"><div class="st-ico">💰</div><div><b><?= money($stats['commission']) ?></b><span>Commissions Credited</span></div></div>
+    <div class="stat-card"><div class="st-ico"><i class="fas fa-users" aria-hidden="true"></i></div><div><span>Distributors (<?= $stats['active_users'] ?> active)</span><b><?= $stats['users'] ?></b></div></div>
+    <div class="stat-card teal"><div class="st-ico"><i class="fas fa-box" aria-hidden="true"></i></div><div><span>Orders (<?= $stats['pending_orders'] ?> pending)</span><b><?= $stats['orders'] ?></b></div></div>
+    <div class="stat-card gold"><div class="st-ico"><i class="fas fa-code-branch" aria-hidden="true"></i></div><div><span>Business Volume (approved)</span><b><?= bv($stats['sales_bv']) ?></b></div></div>
+    <div class="stat-card blue"><div class="st-ico"><i class="fas fa-coins" aria-hidden="true"></i></div><div><span>Commissions Credited</span><b><?= money($stats['commission']) ?></b></div></div>
 </div>
 
 <div class="two-col">

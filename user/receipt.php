@@ -91,7 +91,7 @@ require __DIR__ . '/../includes/dash_header.php';
         <div style="margin-top:6px;font-size:13px">Amounts above are the statement snapshot. The status is current. Marking paid records payment; it does not itself send a bank transfer.</div>
     </div>
 
-    <div style="display:flex;justify-content:space-between;align-items:flex-end;margin-top:46px">
+    <div class="receipt-signatures" style="display:flex;justify-content:space-between;align-items:flex-end;margin-top:46px">
         <div style="font-size:12px;color:var(--ink-soft)">Computer generated receipt — no signature required.</div>
         <div style="text-align:center">
             <div style="border-top:1px solid #000;padding-top:6px;min-width:200px;font-size:13px;font-weight:600">For Yashasavi Veda Herbals Private Limited</div>

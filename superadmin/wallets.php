@@ -84,9 +84,9 @@ require __DIR__ . '/../includes/dash_header.php';
 ?>
 
 <div class="stat-grid">
-    <div class="stat-card gold"><div class="st-ico">👛</div><div><b><?= money($totalBalance) ?></b><span>Total Wallet Balance Held</span></div></div>
-    <div class="stat-card"><div class="st-ico">💰</div><div><b><?= money($sumCredited) ?></b><span>Income Credited Till Date</span></div></div>
-    <div class="stat-card"><div class="st-ico">🏦</div><div><b><?= money($sumPaidOut) ?></b><span>Paid Out Till Date</span></div></div>
+    <div class="stat-card gold"><div class="st-ico"><i class="fas fa-wallet" aria-hidden="true"></i></div><div><span>Total Wallet Balance Held</span><b><?= money($totalBalance) ?></b></div></div>
+    <div class="stat-card"><div class="st-ico"><i class="fas fa-coins" aria-hidden="true"></i></div><div><span>Income Credited Till Date</span><b><?= money($sumCredited) ?></b></div></div>
+    <div class="stat-card"><div class="st-ico"><i class="fas fa-university" aria-hidden="true"></i></div><div><span>Paid Out Till Date</span><b><?= money($sumPaidOut) ?></b></div></div>
 </div>
 
 <div class="two-col">

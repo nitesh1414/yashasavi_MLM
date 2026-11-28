@@ -62,15 +62,17 @@ $sponsorPay = round((float)$plan['activation_bv'] * (float)$plan['sponsor_percen
                     </div>
                 </div>
             </div>
-            <table class="table" style="width:100%">
-                <tr><th>Left BV</th><th>Right BV</th><th>Matched BV</th><th>Payout</th></tr>
-                <tr>
-                    <td><?= e($plan['pair_unit_bv']) ?></td>
-                    <td><?= e($plan['pair_unit_bv']) ?></td>
-                    <td><b><?= e($plan['pair_unit_bv']) ?></b> = 1 pair</td>
-                    <td><b><?= money($pairPay) ?></b></td>
-                </tr>
-            </table>
+            <div class="table-wrap" style="box-shadow:none">
+                <table class="table" style="width:100%">
+                    <tr><th>Left BV</th><th>Right BV</th><th>Matched BV</th><th>Payout</th></tr>
+                    <tr>
+                        <td><?= e($plan['pair_unit_bv']) ?></td>
+                        <td><?= e($plan['pair_unit_bv']) ?></td>
+                        <td><b><?= e($plan['pair_unit_bv']) ?></b> = 1 pair</td>
+                        <td><b><?= money($pairPay) ?></b></td>
+                    </tr>
+                </table>
+            </div>
             <div class="plan-box">
                 Each <b><?= e($plan['pair_unit_bv']) ?> BV left + <?= e($plan['pair_unit_bv']) ?> BV right</b>
                 produces one pair, paid at <b><?= money($pairPay) ?></b> for <b>every eligible pair</b>, including the first.

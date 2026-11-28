@@ -57,10 +57,10 @@ require __DIR__ . '/../includes/dash_header.php';
 </form>
 
 <div class="stat-grid">
-    <div class="stat-card"><div class="st-ico">👥</div><div><b><?= $mUsers ?></b><span>New Distributors (<?= e(date('M Y', strtotime($monthStart))) ?>)</span></div></div>
-    <div class="stat-card teal"><div class="st-ico">📦</div><div><b><?= $mOrders ?></b><span>Approved Orders</span></div></div>
-    <div class="stat-card gold"><div class="st-ico">💠</div><div><b><?= bv($mBv) ?></b><span>Business Volume</span></div></div>
-    <div class="stat-card blue"><div class="st-ico">💰</div><div><b><?= money($mComm) ?></b><span>Commissions</span></div></div>
+    <div class="stat-card"><div class="st-ico"><i class="fas fa-users" aria-hidden="true"></i></div><div><span>New Distributors (<?= e(date('M Y', strtotime($monthStart))) ?>)</span><b><?= $mUsers ?></b></div></div>
+    <div class="stat-card teal"><div class="st-ico"><i class="fas fa-box" aria-hidden="true"></i></div><div><span>Approved Orders</span><b><?= $mOrders ?></b></div></div>
+    <div class="stat-card gold"><div class="st-ico"><i class="fas fa-code-branch" aria-hidden="true"></i></div><div><span>Business Volume</span><b><?= bv($mBv) ?></b></div></div>
+    <div class="stat-card blue"><div class="st-ico"><i class="fas fa-coins" aria-hidden="true"></i></div><div><span>Commissions</span><b><?= money($mComm) ?></b></div></div>
 </div>
 
 <div class="two-col">

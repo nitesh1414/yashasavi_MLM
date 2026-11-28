@@ -56,10 +56,10 @@ require __DIR__ . '/../includes/dash_header.php';
 ?>
 
 <div class="stat-grid">
-    <div class="stat-card"><div class="st-ico">👛</div><div><b><?= money($u['wallet_balance']) ?></b><span>Wallet Balance</span></div></div>
-    <div class="stat-card gold"><div class="st-ico">💰</div><div><b><?= money($earn['total']) ?></b><span>Total Income</span></div></div>
-    <div class="stat-card teal"><div class="st-ico">💠</div><div><b><?= (int)$u['matched_pairs'] ?></b><span>Matched Pairs</span></div></div>
-    <div class="stat-card blue"><div class="st-ico">🏅</div><div><b><?= e($u['rank_name'] ?: '—') ?></b><span>Rank</span></div></div>
+    <div class="stat-card"><div class="st-ico"><i class="fas fa-wallet" aria-hidden="true"></i></div><div><span>Wallet Balance</span><b><?= money($u['wallet_balance']) ?></b></div></div>
+    <div class="stat-card gold"><div class="st-ico"><i class="fas fa-coins" aria-hidden="true"></i></div><div><span>Total Income</span><b><?= money($earn['total']) ?></b></div></div>
+    <div class="stat-card teal"><div class="st-ico"><i class="fas fa-code-branch" aria-hidden="true"></i></div><div><span>Matched Pairs</span><b><?= (int)$u['matched_pairs'] ?></b></div></div>
+    <div class="stat-card blue"><div class="st-ico"><i class="fas fa-medal" aria-hidden="true"></i></div><div><span>Rank</span><b><?= e($u['rank_name'] ?: '—') ?></b></div></div>
 </div>
 
 <div class="two-col">

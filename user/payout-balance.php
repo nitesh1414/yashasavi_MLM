@@ -53,12 +53,12 @@ $adminFee = (float)$plan['admin_charge_percent'];
 ?>
 
 <div class="stat-grid">
-    <div class="stat-card"><div class="st-ico">👛</div><div><b><?= money($u['wallet_balance']) ?></b><span>Wallet Balance<br>(includes reserved)</span></div></div>
-    <div class="stat-card gold"><div class="st-ico">📅</div><div><b><?= money($reserved) ?></b><span>Reserved for weekly payouts</span></div></div>
-    <div class="stat-card teal"><div class="st-ico">💳</div><div><b><?= money($spendable) ?></b><span>Available wallet balance</span></div></div>
-    <div class="stat-card gold"><div class="st-ico">✅</div><div><b><?= money($eligible) ?></b><span>Additional eligible income<br>(before TDS + charges)</span></div></div>
-    <div class="stat-card teal"><div class="st-ico">⚖️</div><div><b><?= money($bal) ?></b><span>Gross entitlement balance<br>(before deductions)</span></div></div>
-    <div class="stat-card red"><div class="st-ico">🏦</div><div><b><?= money($u['total_withdrawn']) ?></b><span>Total Withdrawn</span></div></div>
+    <div class="stat-card"><div class="st-ico"><i class="fas fa-wallet" aria-hidden="true"></i></div><div><span>Wallet Balance<br>(includes reserved)</span><b><?= money($u['wallet_balance']) ?></b></div></div>
+    <div class="stat-card gold"><div class="st-ico"><i class="fas fa-calendar-alt" aria-hidden="true"></i></div><div><span>Reserved for weekly payouts</span><b><?= money($reserved) ?></b></div></div>
+    <div class="stat-card teal"><div class="st-ico"><i class="fas fa-credit-card" aria-hidden="true"></i></div><div><span>Available wallet balance</span><b><?= money($spendable) ?></b></div></div>
+    <div class="stat-card gold"><div class="st-ico"><i class="fas fa-check-circle" aria-hidden="true"></i></div><div><span>Additional eligible income<br>(before TDS + charges)</span><b><?= money($eligible) ?></b></div></div>
+    <div class="stat-card teal"><div class="st-ico"><i class="fas fa-balance-scale" aria-hidden="true"></i></div><div><span>Gross entitlement balance<br>(before deductions)</span><b><?= money($bal) ?></b></div></div>
+    <div class="stat-card red"><div class="st-ico"><i class="fas fa-university" aria-hidden="true"></i></div><div><span>Total Withdrawn</span><b><?= money($u['total_withdrawn']) ?></b></div></div>
 </div>
 
 <?php if (!$kycComplete || !$bankComplete): ?>

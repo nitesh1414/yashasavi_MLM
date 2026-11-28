@@ -20,10 +20,10 @@ require __DIR__ . '/../includes/dash_header.php';
 ?>
 
 <div class="stat-grid">
-    <div class="stat-card"><div class="st-ico">📄</div><div><b><?= $stats['pages'] ?></b><span>Pages</span></div></div>
-    <div class="stat-card teal"><div class="st-ico">🧴</div><div><b><?= $stats['products'] ?></b><span>Products</span></div></div>
-    <div class="stat-card blue"><div class="st-ico">🗂️</div><div><b><?= $stats['categories'] ?></b><span>Categories</span></div></div>
-    <div class="stat-card gold"><div class="st-ico">✉️</div><div><b><?= $stats['enquiries'] ?></b><span>New Enquiries</span></div></div>
+    <div class="stat-card"><div class="st-ico"><i class="fas fa-file-alt" aria-hidden="true"></i></div><div><span>Pages</span><b><?= $stats['pages'] ?></b></div></div>
+    <div class="stat-card teal"><div class="st-ico"><i class="fas fa-shopping-bag" aria-hidden="true"></i></div><div><span>Products</span><b><?= $stats['products'] ?></b></div></div>
+    <div class="stat-card blue"><div class="st-ico"><i class="fas fa-folder-open" aria-hidden="true"></i></div><div><span>Categories</span><b><?= $stats['categories'] ?></b></div></div>
+    <div class="stat-card gold"><div class="st-ico"><i class="fas fa-envelope" aria-hidden="true"></i></div><div><span>New Enquiries</span><b><?= $stats['enquiries'] ?></b></div></div>
 </div>
 
 <div class="two-col">

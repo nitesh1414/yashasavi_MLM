@@ -167,7 +167,8 @@ income stream is created. Total Income is the credited commission ledger, includ
 applicable adjustments; the payout balance is eligible gross limited by the
 available wallet, before deductions and other payout checks. This dashboard update
 needs no new SQL; the existing prerequisites for named funds and rank images are in
-[DATABASE_CHANGES_1.8.54.md](DATABASE_CHANGES_1.8.54.md).
+[DATABASE_CHANGES_1.8.54.md](DATABASE_CHANGES_1.8.54.md). The v1.8.56 shared panel
+styling update also requires no database migration.
 
 ## Dashboard regression tests
 
@@ -186,14 +187,19 @@ YASH_TEST_DB=yash_test_dashboard YASH_TEST_ALLOW_RESET=1 php tests/dashboard_mig
 permissions, CSRF, fund CRUD, rewards rendering and image uploads against a
 separately seeded local **test site** and database. `tests/member_dashboard_ui_test.mjs`
 checks the member page in Chromium at desktop and mobile sizes, including long
-names, reached/inactive rewards, typography and the empty state. Both tests write
+names, reached/inactive rewards, typography and the empty state.
+`tests/panel_theme_ui_test.mjs` checks the shared appearance and interactions
+across member, admin and superadmin pages at desktop and phone widths; it also
+checks print layouts if the fixture has a weekly statement. These tests write
 temporary fixtures and require `YASH_TEST_DB=yash_test_*`,
 `YASH_TEST_ALLOW_WRITES=1`, and a loopback `YASH_TEST_BASE_URL`. The HTTP test
 also needs `YASH_TEST_SITE_ROOT`. Seed the test site with member `YSH100002` (with
-points) and `YSH100004` (zero points), or set the member/password environment
-overrides described in the scripts. Node.js 20+, `mysql2`, `playwright-core` and
-a Chromium executable (via `YASH_TEST_CHROMIUM` or `@sparticuz/chromium`) are
-required for the browser test. Never run either test against a live site.
+points and an order) and `YSH100004` (zero points), or set the member/password
+environment overrides described in the scripts. Node.js 20+, `mysql2`,
+`playwright-core` and a Chromium executable (via `YASH_TEST_CHROMIUM` or
+`@sparticuz/chromium`) are required for the browser tests. A superadmin login or
+page visit can automatically generate due weekly payout reports, even without a
+form submission. Never run these tests against a live site or database.
 
 ## Member first login
 

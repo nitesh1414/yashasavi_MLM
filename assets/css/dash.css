@@ -96,8 +96,9 @@ img { max-width: 100%; }
 
 .main { flex: 1; margin-left: var(--sidebar-w); display: flex; flex-direction: column; min-width: 0; }
 .topbar { min-width: 0; flex-wrap: nowrap; }
-.topbar { background: var(--sky-blue); border-bottom: 1px solid var(--line); padding: 0 18px; padding-top: env(safe-area-inset-top, 0px); height: auto; min-height: 54px; display: flex; align-items: center; gap: 14px; position: sticky; top: 0; z-index: 350; }
-.topbar .page-title { font-size: 17px; font-weight:400; flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.topbar { background: var(--sky-blue); color: #000; border-bottom: 1px solid var(--line); padding: 0 18px; padding-top: env(safe-area-inset-top, 0px); height: auto; min-height: 62px; display: flex; align-items: center; gap: 14px; position: sticky; top: 0; z-index: 350; }
+.topbar .page-title { color: #000; font-size: 17px; font-weight: 600; flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.topbar :focus-visible { outline: 2px solid #000; outline-offset: 2px; }
 .topbar .tb-right { margin-left: auto; flex-shrink: 0; }
 .tb-user { flex-shrink: 0; }
 .topbar .tb-right { display: flex; align-items: center; gap: 14px; }
@@ -668,3 +669,86 @@ table.dataTable thead th:hover { background: #eef3ec; }
 .dataTables_wrapper .dataTables_paginate .paginate_button.current { background: var(--accent); border-color: var(--accent); color: #fff !important; }
 .dataTables_wrapper .dataTables_paginate .paginate_button.disabled { opacity: .4; cursor: default; }
 table.dataTable td.dataTables_empty { text-align: center; padding: 26px; color: var(--ink-soft); }
+
+/* Shared panel surfaces match the member dashboard. Scope to screen so
+   receipts and payout statements keep their existing print layouts. */
+@media screen {
+    body.dash-body { --bg: #f4f7f5; --radius: 16px; --shadow: 0 8px 24px rgba(31, 50, 64, .055); }
+    body.dash-body .content-inner:not(.content-fluid) { max-width: 1640px; }
+    body.dash-body :where(.two-col, .three-col, .cart-grid) > * { min-width: 0; }
+    body.dash-body .content-inner .card {
+        min-width: 0; padding: 16px; border: 1px solid #d7eadb; border-radius: 16px;
+        background: #f1f8f3; color: #000; box-shadow: 0 8px 24px rgba(31, 50, 64, .055);
+    }
+    body.dash-body .content-inner .card:nth-of-type(4n+2) { background: #f0f6fc; border-color: #d8e8f6; }
+    body.dash-body .content-inner .card:nth-of-type(4n+3) { background: #fff8ee; border-color: #f2e7ca; }
+    body.dash-body .content-inner .card:nth-of-type(4n+4) { background: #f7f1fb; border-color: #e7dcf4; }
+    body.dash-body .content-inner .card :where(h2, h3, h4, p, dt, dd, label, span, strong, b, small, td, th, a, input, button) { font-weight: 400; }
+    body.dash-body .content-inner .card-title { font-size: 17px; font-weight: 400; }
+    body.dash-body .content-inner .card a:not(.btn) { text-decoration: underline; text-underline-offset: 2px; }
+    body.dash-body .content-inner .card .kv-table td,
+    body.dash-body .content-inner .card table.table { font-size: 14.5px; }
+    body.dash-body .content-inner .card .form-hint,
+    body.dash-body .content-inner .card small { font-size: 13px; }
+
+    body.dash-body .stat-grid { gap: 11px; }
+    body.dash-body .stat-card {
+        --stat-accent: #68a87a; position: relative; min-width: 0; min-height: 0;
+        align-items: flex-start; gap: 9px; padding: 12px; border: 1px solid #d7eadb;
+        border-radius: 15px; background: #eef8f0; color: #000;
+        box-shadow: 0 8px 24px rgba(31, 50, 64, .065);
+    }
+    body.dash-body .stat-card::before { content: ''; position: absolute; left: 12px; top: 0; width: 44px; height: 3px; border-radius: 0 0 3px 3px; background: var(--stat-accent); }
+    body.dash-body .stat-card:nth-child(8n+2) { --stat-accent: #75a8d4; background: #eef6fd; border-color: #d8e8f6; }
+    body.dash-body .stat-card:nth-child(8n+3) { --stat-accent: #a58ac9; background: #f5f0fb; border-color: #e7dcf4; }
+    body.dash-body .stat-card:nth-child(8n+4) { --stat-accent: #68b4ad; background: #ebf8f6; border-color: #d3ece9; }
+    body.dash-body .stat-card:nth-child(8n+5) { --stat-accent: #d3ab60; background: #fff8e9; border-color: #f2e7ca; }
+    body.dash-body .stat-card:nth-child(8n+6) { --stat-accent: #d8949a; background: #fff1f1; border-color: #f3dddd; }
+    body.dash-body .stat-card:nth-child(8n+7) { --stat-accent: #9bb179; background: #f5f9eb; border-color: #e4edcf; }
+    body.dash-body .stat-card:nth-child(8n+8) { --stat-accent: #b394bb; background: #faf1f8; border-color: #efdfec; }
+    body.dash-body .stat-card .st-ico { width: 32px; height: 32px; border-radius: 10px; background: rgba(255,255,255,.72); font-size: 15px; }
+    body.dash-body .stat-card .st-ico .fas { font-weight: 900; }
+    body.dash-body .stat-card > div:not(.st-ico) { flex: 1; min-width: 0; }
+    body.dash-body .stat-card > div:not(.st-ico) > span { display: block; color: #000; font-size: 13px; font-weight: 400; line-height: 1.3; }
+    body.dash-body .stat-card > div:not(.st-ico) > b { display: block; margin-top: 3px; color: #000; font-size: clamp(17px, 1.3vw, 20px); font-weight: 400; line-height: 1.2; }
+    body.dash-body .stat-card b .money { color: inherit; font-size: inherit; white-space: normal; overflow-wrap: anywhere; }
+
+    body.dash-body .shop-card { border-radius: 15px; border-color: #d7eadb; background: #eef8f0; box-shadow: 0 7px 22px rgba(31, 50, 64, .05); }
+    body.dash-body .shop-card:nth-child(4n+2) { background: #eef6fd; border-color: #d8e8f6; }
+    body.dash-body .shop-card:nth-child(4n+3) { background: #f5f0fb; border-color: #e7dcf4; }
+    body.dash-body .shop-card:nth-child(4n+4) { background: #fff8e9; border-color: #f2e7ca; }
+    body.dash-body .content-inner .btn-primary { background: #d8efde; border-color: #9fc9aa; color: #000; }
+    body.dash-body .content-inner .btn-primary:hover { background: #c7e8d1; }
+    /* Tables without a separate table-wrap must also scroll inside their cards,
+       including the original table if JavaScript is unavailable. */
+    body.dash-body .dataTables_wrapper,
+    body.dash-body .card > table.table-dt { max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+    body.dash-body .card > table.table-dt { display: block; }
+
+    @media (max-width: 540px) {
+        body.dash-body .content-inner { padding: 0; }
+        body.dash-body .content-inner .card { padding: 14px; }
+        body.dash-body .content-inner .card-title { font-size: 16px; }
+        body.dash-body .content-inner .card .kv-table td,
+        body.dash-body .content-inner .card table.table { font-size: 13px; }
+        body.dash-body .content-inner .kv-table .money { white-space: normal; overflow-wrap: anywhere; }
+        body.dash-body .content-inner .kv-table .badge { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+        body.dash-body .pt-chip { max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: center; }
+        body.dash-body .pt-branch, body.dash-body .pt-kids { width: min(260px, 100%); }
+        body.dash-body .receipt-signatures { flex-wrap: wrap; gap: 14px; }
+        /* Keep data columns readable and scroll their contents, not the page. */
+        body.dash-body .dataTables_wrapper table.table-dt { min-width: 680px; }
+        body.dash-body .dataTables_wrapper .dataTables_length,
+        body.dash-body .dataTables_wrapper .dataTables_filter { float: none; text-align: left; margin: 8px 10px; }
+        body.dash-body .dataTables_wrapper .dataTables_filter label { display: flex; align-items: center; gap: 8px; }
+        body.dash-body .dataTables_wrapper .dataTables_filter input { flex: 1; min-width: 0; margin-left: 0; }
+        body.dash-body .dataTables_wrapper .dataTables_info { margin-left: 10px; }
+        body.dash-body .dataTables_wrapper .dataTables_paginate { margin-right: 10px; }
+        body.dash-body .stat-grid { gap: 9px; }
+        body.dash-body .stat-card { gap: 7px; padding: 10px; }
+        body.dash-body .stat-card::before { left: 10px; }
+        body.dash-body .stat-card .st-ico { width: 28px; height: 28px; font-size: 14px; }
+        body.dash-body .stat-card > div:not(.st-ico) > span { font-size: 12px; }
+        body.dash-body .stat-card > div:not(.st-ico) > b { font-size: 16px; }
+    }
+}

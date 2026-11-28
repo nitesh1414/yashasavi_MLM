@@ -153,8 +153,8 @@ require __DIR__ . '/../includes/dash_header.php';
 ?>
 
 <div class="stat-grid">
-    <div class="stat-card gold"><div class="st-ico">⏳</div><div><b><?= money($sumPending) ?></b><span>Pending Payout Amount</span></div></div>
-    <div class="stat-card"><div class="st-ico">✅</div><div><b><?= money($sumPaid) ?></b><span>Total Paid Till Date</span></div></div>
+    <div class="stat-card gold"><div class="st-ico"><i class="fas fa-hourglass-half" aria-hidden="true"></i></div><div><span>Pending Payout Amount</span><b><?= money($sumPending) ?></b></div></div>
+    <div class="stat-card"><div class="st-ico"><i class="fas fa-check-circle" aria-hidden="true"></i></div><div><span>Total Paid Till Date</span><b><?= money($sumPaid) ?></b></div></div>
 </div>
 
 <div class="card" style="border:1.5px dashed var(--accent)">

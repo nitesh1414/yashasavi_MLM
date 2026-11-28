@@ -36,8 +36,8 @@ require __DIR__ . '/../includes/dash_header.php';
 ?>
 
 <div class="stat-grid">
-    <div class="stat-card"><div class="st-ico">🧾</div><div><b><?= $total ?></b><span>Commissions (filtered)</span></div></div>
-    <div class="stat-card gold"><div class="st-ico">💰</div><div><b><?= money($sum) ?></b><span>Total Amount (filtered)</span></div></div>
+    <div class="stat-card"><div class="st-ico"><i class="fas fa-receipt" aria-hidden="true"></i></div><div><span>Commissions (filtered)</span><b><?= $total ?></b></div></div>
+    <div class="stat-card gold"><div class="st-ico"><i class="fas fa-coins" aria-hidden="true"></i></div><div><span>Total Amount (filtered)</span><b><?= money($sum) ?></b></div></div>
 </div>
 
 <div class="card">

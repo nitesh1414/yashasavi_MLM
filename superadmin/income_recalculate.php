@@ -84,10 +84,10 @@ require __DIR__ . '/../includes/dash_header.php';
 <div class="alert alert-warning"><b>Initial migration:</b> income processing is paused on this existing database until a superadmin has reviewed and applied this preview. See DATABASE_CHANGES.sql for the deployment procedure.</div>
 <?php endif; ?>
 <div class="stat-grid">
-    <div class="stat-card"><div class="st-ico">👥</div><div><b><?= number_format($s['members']) ?></b><span>Members reviewed</span></div></div>
-    <div class="stat-card gold"><div class="st-ico">🔎</div><div><b><?= number_format($s['self_bv_discrepancies']) ?></b><span>Self BV / approved order differences</span></div></div>
-    <div class="stat-card teal"><div class="st-ico">➕</div><div><b><?= money($s['credits']) ?></b><span>Gross adjustment credits</span></div></div>
-    <div class="stat-card red"><div class="st-ico">➖</div><div><b><?= money($s['debits']) ?></b><span>Gross adjustment debits</span></div></div>
+    <div class="stat-card"><div class="st-ico"><i class="fas fa-users" aria-hidden="true"></i></div><div><span>Members reviewed</span><b><?= number_format($s['members']) ?></b></div></div>
+    <div class="stat-card gold"><div class="st-ico"><i class="fas fa-search" aria-hidden="true"></i></div><div><span>Self BV / approved order differences</span><b><?= number_format($s['self_bv_discrepancies']) ?></b></div></div>
+    <div class="stat-card teal"><div class="st-ico"><i class="fas fa-plus" aria-hidden="true"></i></div><div><span>Gross adjustment credits</span><b><?= money($s['credits']) ?></b></div></div>
+    <div class="stat-card red"><div class="st-ico"><i class="fas fa-minus" aria-hidden="true"></i></div><div><span>Gross adjustment debits</span><b><?= money($s['debits']) ?></b></div></div>
 </div>
 <div class="card">
     <p><b>Net wallet change:</b> <?= money($s['net']) ?> · <b>Members with derived changes:</b> <?= number_format($s['changed_members']) ?> ·
