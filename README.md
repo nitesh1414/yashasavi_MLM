@@ -18,7 +18,7 @@ super-admin MLM management console, in one self-contained PHP + MySQL codebase w
 - Dashboard with member details, shareable referral link and local QR, income cards,
   team stats, e-wallet balance, announcements and recent activity
 - Binary genealogy tree viewer (re-root into your own downline)
-- Team lists (direct / full downline with search)
+- Team lists (all placement downline / left leg / right leg / personally sponsored members, with search)
 - Shop with cart, wallet or bank-transfer checkout, order history & invoice view
 - Earnings breakdown (sponsor / matching / placement first-match / rank), wallet statement
 - Payout requests with recorded TDS and admin deductions; current-rate estimates are labelled separately
@@ -43,8 +43,8 @@ super-admin MLM management console, in one self-contained PHP + MySQL codebase w
 - E-wallets: full transaction ledger + manual credit/debit adjustments
 - MLM plan settings (joining BV, sponsor rate, pair unit and rate, placement first-match
   percentage, points, TDS, admin charge and payout minimum)
-- Points-based rank ladder and one-time rank rewards, announcements, staff accounts and
-  business reports
+- Points-based rank ladder and one-time rank rewards, eligible reward deliveries with
+  correction history, announcements, staff accounts and business reports
 - Reviewed historical income/BV reconciliation with an audit trail and CSV exports
 
 ## The MLM engine
@@ -155,20 +155,32 @@ hard-coded Car Fund and Tour/Vacation cards no longer appear. Their legacy setti
 remain stored in MLM Plan Settings and are not copied into the fund table: add
 active records there explicitly if those cards are wanted.
 
-The rewards list shows active `award_rewards` with a positive points threshold at
-or below the member's saved matching points, in threshold order. It does not show
-inactive or upcoming rewards. Funds and rewards are **display-only recognition**,
-not automatic wallet credits, payments, delivery confirmation or payout
-eligibility. The Rank card displays the member's saved current rank, with an optional
-image uploaded under Superadmin → Ranks. Rank images are decoded and saved as PNG;
+The Rewards section shows active `award_rewards` with a positive threshold at
+or below the member's saved matching points, in threshold order; inactive and
+upcoming rewards are hidden. Superadmin → Reward Deliveries lists eligible
+member/reward pairs and lets an active superadmin mark a reward delivered or
+correct a previous confirmation. Green means confirmed; red means no current
+confirmation. A neutral status is shown if storage is unavailable. Delivery
+changes are recorded in an audit history and **do not** make payments or change
+wallets. Past deliveries are not inferred from legacy award credits. See
+[DATABASE_CHANGES_1.8.57.md](DATABASE_CHANGES_1.8.57.md) for migration, audit,
+editing and deletion safeguards.
+
+In My Team, **All** means the full placement downline, **Left** and **Right**
+mean the respective placement subtrees, and **Direct** means members sponsored
+by the logged-in member, including directs placed elsewhere. Leg labels are
+relative to the logged-in member. DataTables retain their global search, sorting
+and pagination, without per-column filter text boxes.
+
+The Rank card displays the member's saved current rank, with an optional image
+uploaded under Superadmin → Ranks. Rank images are decoded and saved as PNG;
 PHP GD and a writable, non-executable `uploads/rank-icons/` folder are required.
 The Royalty card shows existing credited `level` commissions; no new royalty
 income stream is created. Total Income is the credited commission ledger, including
 applicable adjustments; the payout balance is eligible gross limited by the
-available wallet, before deductions and other payout checks. This dashboard update
-needs no new SQL; the existing prerequisites for named funds and rank images are in
-[DATABASE_CHANGES_1.8.54.md](DATABASE_CHANGES_1.8.54.md). The v1.8.56 shared panel
-styling update also requires no database migration.
+available wallet, before deductions and other payout checks. Earlier prerequisites
+for named funds and rank images are in [DATABASE_CHANGES_1.8.54.md](DATABASE_CHANGES_1.8.54.md).
+The v1.8.57 reward-delivery feature needs its own additive migration described above.
 
 ## Dashboard regression tests
 
@@ -181,6 +193,7 @@ YASH_TEST_DB=yash_test_dashboard YASH_TEST_ALLOW_RESET=1 php tests/member_dashbo
 YASH_TEST_DB=yash_test_dashboard YASH_TEST_ALLOW_RESET=1 php tests/dashboard_calculations_test.php
 YASH_TEST_DB=yash_test_dashboard YASH_TEST_ALLOW_RESET=1 php tests/dashboard_milestones_test.php
 YASH_TEST_DB=yash_test_dashboard YASH_TEST_ALLOW_RESET=1 php tests/dashboard_migration_test.php
+YASH_TEST_DB=yash_test_dashboard YASH_TEST_ALLOW_RESET=1 php tests/reward_delivery_test.php
 ```
 
 `tests/dashboard_admin_http_test.mjs` additionally exercises administrator
@@ -190,16 +203,27 @@ checks the member page in Chromium at desktop and mobile sizes, including long
 names, reached/inactive rewards, typography and the empty state.
 `tests/panel_theme_ui_test.mjs` checks the shared appearance and interactions
 across member, admin and superadmin pages at desktop and phone widths; it also
-checks print layouts if the fixture has a weekly statement. These tests write
-temporary fixtures and require `YASH_TEST_DB=yash_test_*`,
+checks print layouts if the fixture has a weekly statement.
+`tests/rewards_team_ui_test.mjs` covers role/CSRF protection, delivery and
+correction, audit safeguards, pagination, team subtrees, direct sponsorship and
+mobile/no-JavaScript behavior. It temporarily creates members and rewards and
+renames a delivery table to test an incomplete migration. Its documented demo
+tree must have a free root-right position, a member with left/right children and
+a left grandchild, and free fixture positions beneath the latter two branches.
+
+These tests write temporary fixtures and require `YASH_TEST_DB=yash_test_*`,
 `YASH_TEST_ALLOW_WRITES=1`, and a loopback `YASH_TEST_BASE_URL`. The HTTP test
 also needs `YASH_TEST_SITE_ROOT`. Seed the test site with member `YSH100002` (with
 points and an order) and `YSH100004` (zero points), or set the member/password
 environment overrides described in the scripts. Node.js 20+, `mysql2`,
 `playwright-core` and a Chromium executable (via `YASH_TEST_CHROMIUM` or
-`@sparticuz/chromium`) are required for the browser tests. A superadmin login or
-page visit can automatically generate due weekly payout reports, even without a
-form submission. Never run these tests against a live site or database.
+`@sparticuz/chromium`) are required for the browser tests. Do not run these tests
+in parallel against the same DB. `tests/reward_delivery_concurrency.mjs` instead
+requires **two separate test server processes** pointed at the same disposable
+database, with loopback `YASH_TEST_BASE_URL` and `YASH_TEST_SECOND_BASE_URL`.
+A superadmin login or page visit can automatically generate due weekly payout
+reports, even without a form submission. Never run these tests against a live
+site or database.
 
 ## Member first login
 

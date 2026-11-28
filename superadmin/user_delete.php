@@ -9,9 +9,11 @@
  *   - a member with a downline cannot be deleted (the tree would break)
  *   - a member with directly sponsored members cannot be deleted
  *   - a member with orders cannot be deleted (BV / commission history)
+ *   - a member with reward delivery history cannot be deleted
  * In those cases the page explains why and suggests blocking instead.
  */
 require_once __DIR__ . '/../includes/init.php';
+require_once __DIR__ . '/../includes/reward_deliveries.php';
 $a = require_superadmin();
 
 $id = (int)(get_str('id') ?: post_str('id'));
@@ -58,6 +60,13 @@ if ($businessRecords || (float)$u['self_bv'] != 0 || (float)$u['left_bv'] != 0 |
     || (int)$u['matched_pairs'] || (int)$u['reward_points'] || (int)$u['rank_id']) {
     $reasons[] = 'This member has BV, earnings, wallet, payout or other business history. Block the account instead so its history is preserved.';
 }
+try {
+    if (reward_delivery_has_history('user_id', $id)) {
+        $reasons[] = 'This member has reward delivery history. Block the account instead to retain its audit trail.';
+    }
+} catch (RuntimeException $ex) {
+    $reasons[] = e($ex->getMessage());
+}
 if (income_rules_ready()) {
     $referenced = (int)q_val("SELECT COUNT(*) FROM income_sponsor_events WHERE member_id = ? OR sponsor_id = ?", [$id, $id])
         + (int)q_val("SELECT COUNT(*) FROM income_matching_state WHERE first_parent_id = ? AND first_bonus_status IN ('pending_match','pending_parent','paid')", [$id])
@@ -86,6 +95,7 @@ if (is_post()) {
             if (!$ready) { throw new RuntimeException(income_maintenance_message()); }
             $current = q_row("SELECT * FROM users WHERE id = ? FOR UPDATE", [$id]);
             if (!$current || !(int)$current['placement_id']) { throw new RuntimeException('The member cannot be deleted.'); }
+            if (reward_delivery_has_history('user_id', $id)) { throw new RuntimeException('This member has reward delivery history; block them instead.'); }
             $linked = (int)q_val("SELECT COUNT(*) FROM users WHERE placement_id = ? OR sponsor_id = ?", [$id, $id])
                 + (int)q_val("SELECT COUNT(*) FROM orders WHERE user_id = ?", [$id])
                 + (int)q_val("SELECT COUNT(*) FROM commissions WHERE user_id = ?", [$id])

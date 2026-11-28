@@ -1,32 +1,43 @@
 <?php
-/** My team — direct referrals & searchable downline */
+/** My team — placement downline by leg, or personally sponsored members. */
 require_once __DIR__ . '/../includes/init.php';
 $u = require_user();
 
-$type = get_str('type', 'direct'); // direct | downline
-$q = get_str('q');
-
-if ($type === 'downline') {
-    $where = "u.id != " . (int)$u['id'] . " AND u.path LIKE ?";
-    $params = [$u['path'] . '%'];
-    $title = 'My Downline (entire network)';
+$type = get_str('type', 'all');
+if ($type === 'downline') { $type = 'all'; } // preserve existing links
+if (!in_array($type, ['all', 'left', 'right', 'direct'], true)) { $type = 'all'; }
+$search = get_str('q');
+$children = user_children($u['id']);
+$legPaths = ['L' => null, 'R' => null];
+foreach (['L', 'R'] as $leg) {
+    $path = $children[$leg]['path'] ?? null;
+    // A malformed child path must not expose members outside this downline.
+    if (is_string($path) && $path !== $u['path'] && strpos($path, $u['path']) === 0) { $legPaths[$leg] = $path; }
+}
+$likePrefix = function ($path) {
+    return str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $path) . '%';
+};
+if ($type === 'direct') {
+    // Sponsorship and placement are independent; directs can be outside the
+    // placement subtree and must not be omitted.
+    $where = 'u.sponsor_id = ? AND u.id <> ?';
+    $params = [(int)$u['id'], (int)$u['id']];
+    $title = 'Direct referrals';
 } else {
-    $where = "u.sponsor_id = ?";
-    $params = [(int)$u['id']];
-    $title = 'My Direct Referrals';
+    $prefix = $type === 'left' ? $legPaths['L'] : ($type === 'right' ? $legPaths['R'] : $u['path']);
+    $where = $prefix === null ? '1 = 0' : 'u.id <> ? AND u.path LIKE ?';
+    $params = $prefix === null ? [] : [(int)$u['id'], $likePrefix($prefix)];
+    $title = $type === 'left' ? 'Left leg' : ($type === 'right' ? 'Right leg' : 'All downline members');
 }
-if ($q !== '') {
-    $where .= " AND (u.username LIKE ? OR u.full_name LIKE ? OR u.mobile LIKE ?)";
-    $params[] = "%$q%";
-    $params[] = "%$q%";
-    $params[] = "%$q%";
+if ($search !== '') {
+    $where .= ' AND (u.username LIKE ? OR u.full_name LIKE ? OR u.mobile LIKE ?)';
+    $params[] = '%' . $search . '%';
+    $params[] = '%' . $search . '%';
+    $params[] = '%' . $search . '%';
 }
-$total = (int)q_val("SELECT COUNT(*) FROM users u WHERE $where", $params);
-/* all matching rows at once — the DataTable provides sorting (click a
- * column name), instant search and pagination client-side */
-$rows = q_all("SELECT u.*, s.username AS sponsor_name FROM users u
-               LEFT JOIN users s ON s.id = u.sponsor_id
-               WHERE $where ORDER BY u.id DESC", $params);
+$rows = q_all("SELECT u.id,u.username,u.full_name,u.mobile,u.path,u.is_active,u.status,u.self_bv,u.created_at,
+                      s.username AS sponsor_name FROM users u
+               LEFT JOIN users s ON s.id = u.sponsor_id WHERE $where ORDER BY u.id DESC", $params);
 
 $activeKey = 'team';
 $pageTitle = 'My Team';
@@ -35,41 +46,45 @@ require __DIR__ . '/../includes/dash_header.php';
 ?>
 
 <div class="card">
-    <div class="card-title">
-        👥 <?= e($title) ?>
-        <span class="right">
-            <a class="btn <?= $type === 'direct' ? 'btn-primary' : 'btn-light' ?> btn-sm" href="team.php?type=direct">Direct (<?= (int)q_val("SELECT COUNT(*) FROM users WHERE sponsor_id = ?", [$u['id']]) ?>)</a>
-            <a class="btn <?= $type === 'downline' ? 'btn-primary' : 'btn-light' ?> btn-sm" href="team.php?type=downline">Downline</a>
-        </span>
+    <div class="card-title team-page-heading">
+        <span><i class="fas fa-users" aria-hidden="true"></i> <?= e($title) ?></span>
+        <nav class="team-filter-buttons" aria-label="Team filters">
+            <?php foreach (['all' => 'All', 'left' => 'Left', 'right' => 'Right', 'direct' => 'Direct'] as $key => $label): ?>
+            <a class="btn <?= $type === $key ? 'btn-primary' : 'btn-light' ?> btn-sm" href="team.php?type=<?= e($key) ?>"<?= $type === $key ? ' aria-current="page"' : '' ?>><?= e($label) ?></a>
+            <?php endforeach; ?>
+        </nav>
     </div>
 
     <form method="get" class="filter-form">
         <input type="hidden" name="type" value="<?= e($type) ?>">
         <div class="form-group">
-            <label>Search</label>
-            <input class="form-control" type="text" name="q" value="<?= e($q) ?>" placeholder="User ID, name or mobile">
+            <label for="team-search">Search</label>
+            <input class="form-control" id="team-search" type="text" name="q" value="<?= e($search) ?>" placeholder="User ID, name or mobile">
         </div>
         <button class="btn btn-primary" type="submit">Search</button>
-        <?php if ($q): ?><a class="btn btn-light" href="team.php?type=<?= e($type) ?>">Clear</a><?php endif; ?>
+        <?php if ($search): ?><a class="btn btn-light" href="team.php?type=<?= e($type) ?>">Clear</a><?php endif; ?>
     </form>
 
     <?php if (!$rows): ?>
-        <div class="empty-state"><span class="es-ico">👥</span>No members found.</div>
+        <div class="empty-state"><span class="es-ico"><i class="fas fa-users" aria-hidden="true"></i></span>No members found.</div>
     <?php else: ?>
     <div class="table-wrap" style="box-shadow:none">
-        <table class="table table-dt" style="width:100%">
+        <table class="table table-dt team-list-table" style="width:100%">
             <thead>
             <tr>
-                <th>User</th><th>Name</th><th>Leg</th><th>Sponsor</th>
+                <th>User</th><th>Name</th><th>Leg relative to you</th><th>Sponsor</th>
                 <th>Self BV</th><th>Status</th><th>Joined</th>
             </tr>
             </thead>
             <tbody>
-            <?php foreach ($rows as $r): ?>
-            <tr>
+            <?php foreach ($rows as $r):
+                $relativeLeg = $legPaths['L'] !== null && strpos($r['path'], $legPaths['L']) === 0 ? 'L'
+                    : ($legPaths['R'] !== null && strpos($r['path'], $legPaths['R']) === 0 ? 'R' : null);
+            ?>
+            <tr data-team-member="<?= (int)$r['id'] ?>">
                 <td><b><?= e($r['username']) ?></b></td>
                 <td><?= e($r['full_name']) ?><br><small style="color:#000"><?= e($r['mobile']) ?></small></td>
-                <td><?= $r['leg'] === 'L' ? badge('Left', 'info') : badge('Right', 'warning') ?></td>
+                <td><?= $relativeLeg === 'L' ? badge('Left', 'info') : ($relativeLeg === 'R' ? badge('Right', 'warning') : badge('Outside downline', 'secondary')) ?></td>
                 <td><?= e($r['sponsor_name'] ?? '—') ?></td>
                 <td data-order="<?= (float)$r['self_bv'] ?>"><?= bv($r['self_bv']) ?></td>
                 <td>

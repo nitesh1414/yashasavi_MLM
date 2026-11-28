@@ -71,6 +71,9 @@ async function inspectPage(page, route, area, width) {
       titleRight: r(title)?.right, rightLeft: r(right)?.left,
       toggleDisplay: toggle && getComputedStyle(toggle).display, toggleRight: r(toggle)?.right, titleLeft: r(title)?.left,
       viewport: innerWidth, docWidth: document.documentElement.scrollWidth, bodyWidth: body.scrollWidth,
+      tableCount: document.querySelectorAll('table.table-dt').length,
+      columnFilters: document.querySelectorAll('.dt-col-filter').length,
+      globalSearches: document.querySelectorAll('.dataTables_wrapper .dataTables_filter input').length,
       cardsWithinViewport: [...document.querySelectorAll('.content-inner .card, .content-inner .stat-card, .md-panel, .md-metric')]
         .every(el => r(el).left >= -1 && r(el).right <= innerWidth + 1 && el.scrollWidth <= el.clientWidth + 2), stats };
   });
@@ -80,6 +83,10 @@ async function inspectPage(page, route, area, width) {
   check(details.docWidth <= details.viewport && details.bodyWidth <= details.viewport && details.cardsWithinViewport
     && details.titleRight <= details.rightLeft + 1
     && (details.toggleDisplay === 'none' || details.toggleRight <= details.titleLeft + 1), `${width}px ${route} keeps panel cards and top-bar controls within the viewport`);
+  if (details.tableCount) {
+    check(details.columnFilters === 0 && details.globalSearches === details.tableCount,
+      `${width}px ${route} has global DataTable searches but no per-column filter boxes`);
+  }
   if (details.stats.length) {
     check(details.stats.every(s => s.label && s.value && s.order && s.icon
       && s.labelColor === 'rgb(0, 0, 0)' && s.valueColor === 'rgb(0, 0, 0)'
@@ -129,7 +136,7 @@ try {
       '/superadmin/plan.php', '/superadmin/payouts.php', '/superadmin/reports.php', '/superadmin/wallets.php',
       '/superadmin/commissions.php', '/superadmin/tree.php', '/superadmin/add-member.php', '/superadmin/bulk_members.php',
       '/superadmin/ranks.php', '/superadmin/orders.php', `/superadmin/order_view.php?id=${order.id}`,
-      '/superadmin/order_add.php', '/superadmin/rewards.php', '/superadmin/announcements.php', '/superadmin/products.php',
+      '/superadmin/order_add.php', '/superadmin/rewards.php', '/superadmin/reward_deliveries.php', '/superadmin/announcements.php', '/superadmin/products.php',
       '/superadmin/documents.php', '/superadmin/admins.php', '/superadmin/profile.php', '/superadmin/income_recalculate.php'],
   };
   if (statement) routes.user.push(`/user/receipt.php?statement=${statement.statement_id}`);

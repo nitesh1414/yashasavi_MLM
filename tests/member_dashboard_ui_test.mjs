@@ -122,9 +122,18 @@ try {
     && await page.locator(`[data-reward="${cash}"] img`).count() === 0
     && (await page.locator(`[data-reward="${cash}"]`).innerText()).includes('<img src=x onerror=alert(1)>'),
     'cash fund amounts are displayed and reward titles are escaped');
-  check((await page.locator('.md-rewards-panel').innerText()).includes('payment or delivery is not confirmed')
-    && (await page.locator('.md-rewards-panel').innerText()).includes('Your matching points: ' + fmt(points) + ' pts'),
-    'reward list states matching points without implying payment or delivery');
+  check((await page.locator('.md-rewards-panel').innerText()).includes('Your matching points: ' + fmt(points) + ' pts')
+    && !(await page.locator('.md-rewards-panel').innerText()).includes('payment or delivery is not confirmed')
+    && (await page.locator('#rewards-list-title').innerText()) === 'Rewards',
+    'reward list shows points under the Rewards heading without the obsolete note');
+  check(await page.locator('.member-dashboard > section').first().locator('h1').innerText() === 'Member information'
+    && await page.locator('.md-welcome').count() === 0
+    && (await page.locator('.md-profile-grid').innerText()).includes('Member ID\n' + memberName),
+    'dashboard begins with member information including the member ID');
+  check(await page.locator(`[data-reward="${cash}"]`).getAttribute('data-delivery-status') === 'not_delivered'
+    && (await page.locator(`[data-reward="${cash}"]`).innerText()).includes('Not delivered')
+    && await page.locator(`[data-reward="${cash}"]`).evaluate(el => getComputedStyle(el).backgroundColor) === 'rgb(251, 228, 226)',
+    'an unconfirmed reward has a red surface and an explicit Not delivered label');
 
   const visual = await page.evaluate(() => {
     const cards = [...document.querySelectorAll('.md-panel,.md-metric,.md-team-card,.md-rewards-panel,.two-col .card')];

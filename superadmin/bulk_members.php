@@ -2,6 +2,7 @@
 /** Bulk member management — wipe the network (keep root) and/or generate
  *  many members on one leg with shared contact details (family/team import). */
 require_once __DIR__ . '/../includes/init.php';
+require_once __DIR__ . '/../includes/reward_deliveries.php';
 $a = require_superadmin();
 set_time_limit(0);
 
@@ -61,13 +62,21 @@ if (is_post()) {
 
     if ($action === 'wipe') {
         if (!income_rules_ready()) { flash('error', income_maintenance_message()); redirect('bulk_members.php'); }
-        /* Never erase financial or reconciliation history. Wiping is limited
-         * to an entirely unused network; a live network must be preserved. */
+        /* Never erase financial, reconciliation or reward delivery history.
+         * Wiping is limited to an unused network. */
         if (!$root) { flash('error', 'Company root member not found.'); redirect('bulk_members.php'); }
         $keep = (int)$root['id'];
         try {
             db_tx(function () use ($keep) {
                 if (!income_rules_ready(true)) { throw new RuntimeException(income_maintenance_message()); }
+                if (reward_delivery_storage_ready()) {
+                    if ((int)q_val('SELECT COUNT(*) FROM reward_delivery_events') > 0) {
+                        throw new RuntimeException('Wipe is blocked because reward delivery history exists. No data was deleted.');
+                    }
+                } elseif ((int)q_val("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()
+                                      AND TABLE_NAME IN ('reward_delivery_events','reward_delivery_status')") > 0) {
+                    throw new RuntimeException('Wipe is blocked until incomplete reward delivery storage is repaired.');
+                }
                 foreach (['orders', 'order_items', 'commissions', 'wallet_transactions', 'payouts', 'payout_statements',
                           'payout_statement_rows', 'bv_logs', 'points_logs', 'income_sponsor_events', 'income_rank_events',
                           'income_recalc_runs', 'income_recalc_entries', 'weekly_payout_runs', 'weekly_payout_reservations'] as $table) {

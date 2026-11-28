@@ -138,7 +138,8 @@ function ug_needs_upgrade($pdo)
         return true;
     }
     foreach (['income_matching_state', 'income_sponsor_events', 'income_rank_events', 'income_recalc_runs', 'income_recalc_entries',
-              'weekly_payout_runs', 'weekly_payout_reservations', 'dashboard_milestones'] as $table) {
+              'weekly_payout_runs', 'weekly_payout_reservations', 'dashboard_milestones',
+              'reward_delivery_events', 'reward_delivery_status'] as $table) {
         if (!ug_table_exists($table)) { return true; }
     }
     if (!ug_table_exists('settings') || q_val("SELECT svalue FROM settings WHERE skey = 'income_lock_1850'") !== '1') {

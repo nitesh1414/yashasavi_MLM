@@ -76,10 +76,25 @@ function member_milestone_progress($points, $target)
     return number_format(max(0, (int)$points)) . 'pts/' . number_format(max(0, (int)$target)) . 'pts';
 }
 
-/** Reached, active recognition milestones only; this does not award or pay them. */
-function member_reached_rewards($points)
+/** Reached, active rewards only; looking them up does not award or pay them. */
+function member_reached_rewards($points, $userId = null)
 {
-    return q_all("SELECT id, points, reward_title, reward_type, amount FROM award_rewards
-                  WHERE status='active' AND points > 0 AND points <= ?
-                  ORDER BY points ASC, sort_order ASC, id ASC", [max(0, (int)$points)]);
+    require_once __DIR__ . '/reward_deliveries.php';
+    $points = max(0, (int)$points);
+    $fields = 'r.id, r.points, r.reward_title, r.reward_type, r.amount';
+    $join = ''; $params = [];
+    if ($userId !== null && (int)$userId > 0) {
+        if (reward_delivery_storage_ready()) {
+            $fields .= ", COALESCE(d.status, 'not_delivered') AS delivery_status";
+            $join = ' LEFT JOIN reward_delivery_status d ON d.reward_id=r.id AND d.user_id=?';
+            $params[] = (int)$userId;
+        } else {
+            // Do not claim something was not delivered when storage is unavailable.
+            $fields .= ", 'unavailable' AS delivery_status";
+        }
+    }
+    $params[] = $points;
+    return q_all("SELECT $fields FROM award_rewards r $join
+                  WHERE r.status='active' AND r.points > 0 AND r.points <= ?
+                  ORDER BY r.points ASC, r.sort_order ASC, r.id ASC", $params);
 }

@@ -146,7 +146,8 @@ try {
   check(page.text.includes(rewardPrefix + ' &lt;img src=x onerror=alert(1)&gt;') && !page.text.includes(rewardPrefix + ' <img src=x')
     && page.text.includes('Fund: ₹1,234.00'), 'reward titles are escaped and cash fund amounts are shown');
   check(page.text.includes('Your matching points: ' + fmt(points) + ' pts')
-    && page.text.includes('payment or delivery is not confirmed'), 'reward list identifies current points without claiming payment or delivery');
+    && page.text.includes('data-delivery-status="not_delivered"')
+    && !page.text.includes('payment or delivery is not confirmed'), 'reward list shows points and unconfirmed delivery status without the obsolete note');
 
   await admin('/superadmin/milestones.php', post({ _token: csrf, action: 'save', id: String(bike.id), name: 'Bike Fund', target_points: '8', amount: '27000', status: 'inactive', sort_order: '2' }));
   page = await member('/user/index.php');

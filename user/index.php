@@ -36,11 +36,10 @@ $latestStatement = q_row("SELECT s.*, r.payout_done, r.gross, r.tds, r.admin_cha
 $recentTx = q_all("SELECT * FROM wallet_transactions WHERE user_id = ? ORDER BY id DESC LIMIT 6", [$u['id']]);
 $recentOrders = q_all("SELECT * FROM orders WHERE user_id = ? ORDER BY id DESC LIMIT 5", [$u['id']]);
 $package = member_joining_package($u, $plan);
-$reachedRewards = member_reached_rewards($u['reward_points']);
+$reachedRewards = member_reached_rewards($u['reward_points'], $u['id']);
 $eligibleGross = min($spendable, payout_eligible_amount($u['id']));
 $referralUrl = url('register.php?ref=' . rawurlencode($u['username']));
 $whatsappUrl = 'https://wa.me/?text=' . rawurlencode('Join my team: ' . $referralUrl);
-$firstName = preg_split('/\\s+/', trim((string)$u['full_name']))[0] ?: $u['full_name'];
 $matchingPercent = rtrim(rtrim(number_format((float)$plan['sponsor_matching_percent'], 2, '.', ''), '0'), '.');
 $packageValue = $package['amount'] === null ? '—' : money_txt($package['amount']);
 $packageStatus = $package['status'] === 'qualified' ? 'Qualified'
@@ -73,22 +72,14 @@ require __DIR__ . '/../includes/dash_header.php';
 ?>
 
 <div class="member-dashboard">
-    <section class="md-welcome" aria-label="Dashboard overview">
-        <div>
-            <div class="md-eyebrow">MEMBER OVERVIEW</div>
-            <h1>Welcome back, <?= e($firstName) ?></h1>
-            <p>Your business, at a glance.</p>
-        </div>
-        <div class="md-id-pill"><i class="fas fa-id-card" aria-hidden="true"></i><span>Member ID <b><?= e($u['username']) ?></b></span></div>
-    </section>
-
     <section class="md-overview-grid" aria-label="Member information and referral link">
         <article class="md-panel md-profile">
             <div class="md-panel-header">
-                <div><span class="md-eyebrow">YOUR ACCOUNT</span><h2>Member information</h2></div>
+                <div><span class="md-eyebrow">YOUR ACCOUNT</span><h1>Member information</h1></div>
                 <a class="md-text-link" href="profile.php">Edit profile <span aria-hidden="true">↗</span></a>
             </div>
             <dl class="md-profile-grid">
+                <div><dt>Member ID</dt><dd><?= e($u['username']) ?></dd></div>
                 <div><dt>Name</dt><dd><?= e($u['full_name']) ?></dd></div>
                 <div><dt>Email</dt><dd><?= e($u['email'] ?: '—') ?></dd></div>
                 <div><dt>Mobile number</dt><dd><?= e($u['mobile'] ?: '—') ?></dd></div>
@@ -145,25 +136,28 @@ require __DIR__ . '/../includes/dash_header.php';
     </section>
 
     <section class="md-section" aria-labelledby="rewards-list-title">
-        <div class="md-section-header"><div><span class="md-eyebrow">MATCHING POINTS</span><h2 id="rewards-list-title">Rewards reached</h2></div><a class="md-text-link" href="plan.php">View plan <span aria-hidden="true">→</span></a></div>
+        <div class="md-section-header"><div><span class="md-eyebrow">MATCHING POINTS</span><h2 id="rewards-list-title">Rewards</h2></div><a class="md-text-link" href="plan.php">View plan <span aria-hidden="true">→</span></a></div>
         <div class="md-rewards-panel">
             <p class="md-rewards-summary">Your matching points: <?= number_format(max(0, (int)$u['reward_points'])) ?> pts</p>
             <?php if (!$reachedRewards): ?>
             <p class="md-rewards-empty">No matching-point rewards reached yet.</p>
             <?php else: ?>
             <ul class="md-rewards-list">
-                <?php foreach ($reachedRewards as $reward): ?>
-                <li class="md-rewards-item" data-reward="<?= (int)$reward['id'] ?>">
+                <?php foreach ($reachedRewards as $reward):
+                    $delivery = $reward['delivery_status'];
+                    $deliveryLabel = $delivery === 'delivered' ? 'Delivered' : ($delivery === 'not_delivered' ? 'Not delivered' : 'Status unavailable');
+                ?>
+                <li class="md-rewards-item is-<?= e(str_replace('_', '-', $delivery)) ?>" data-reward="<?= (int)$reward['id'] ?>" data-delivery-status="<?= e($delivery) ?>">
                     <span class="md-reward-icon"><i class="fas fa-gift" aria-hidden="true"></i></span>
                     <span class="md-reward-details"><span class="md-reward-name"><?= e($reward['reward_title']) ?></span>
                         <?php if ($reward['reward_type'] === 'cash' && (float)$reward['amount'] > 0): ?><span class="md-reward-amount">Fund: <?= e(money_txt($reward['amount'])) ?></span><?php endif; ?>
                     </span>
-                    <span class="md-reward-points"><?= number_format((int)$reward['points']) ?> pts</span>
+                    <span class="md-reward-meta"><span class="md-reward-points"><?= number_format((int)$reward['points']) ?> pts</span>
+                        <span class="md-reward-status"><?= e($deliveryLabel) ?></span></span>
                 </li>
                 <?php endforeach; ?>
             </ul>
             <?php endif; ?>
-            <p class="md-rewards-note">Point milestones are informational; payment or delivery is not confirmed.</p>
         </div>
     </section>
 
