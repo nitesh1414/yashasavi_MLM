@@ -36,16 +36,12 @@ $latestStatement = q_row("SELECT s.*, r.payout_done, r.gross, r.tds, r.admin_cha
 $recentTx = q_all("SELECT * FROM wallet_transactions WHERE user_id = ? ORDER BY id DESC LIMIT 6", [$u['id']]);
 $recentOrders = q_all("SELECT * FROM orders WHERE user_id = ? ORDER BY id DESC LIMIT 5", [$u['id']]);
 $package = member_joining_package($u, $plan);
-$carMilestone = member_display_milestone($u['reward_points'], $plan['car_fund_points'], $plan['car_fund_amount']);
-$tourMilestone = member_display_milestone($u['reward_points'], setting('dashboard_tour_points', ''), setting('dashboard_tour_amount', ''));
-$awardsReached = (int)q_val("SELECT COUNT(*) FROM award_rewards WHERE status='active' AND points > 0 AND points <= ?", [(int)$u['reward_points']]);
+$reachedRewards = member_reached_rewards($u['reward_points']);
 $eligibleGross = min($spendable, payout_eligible_amount($u['id']));
 $referralUrl = url('register.php?ref=' . rawurlencode($u['username']));
 $whatsappUrl = 'https://wa.me/?text=' . rawurlencode('Join my team: ' . $referralUrl);
 $firstName = preg_split('/\\s+/', trim((string)$u['full_name']))[0] ?: $u['full_name'];
 $matchingPercent = rtrim(rtrim(number_format((float)$plan['sponsor_matching_percent'], 2, '.', ''), '0'), '.');
-[$carValue, $carStatus] = member_milestone_text($carMilestone);
-[$tourValue, $tourStatus] = member_milestone_text($tourMilestone);
 $packageValue = $package['amount'] === null ? '—' : money_txt($package['amount']);
 $packageStatus = $package['status'] === 'qualified' ? 'Qualified'
     : ($package['status'] === 'in_progress' ? bv($u['self_bv']) . ' / ' . bv($package['target_bv']) : 'Not available');
@@ -54,18 +50,15 @@ $metrics = [
     ['sponsor', 'Direct Sponsor Income', 'fa-user-plus', 'blue', money_txt($earn['sponsor']), ''],
     ['matching', 'Direct Matching Income', 'fa-code-branch', 'violet', money_txt($earn['binary']), ''],
     ['first-match', $matchingPercent . '% Matching Income', 'fa-project-diagram', 'teal', money_txt($earn['sponsor_matching']), ''],
-    ['rank', 'Rank', 'fa-award', 'amber', $rank ? $rank['name'] : 'Not ranked', 'Current rank', $rankIcon],
+    ['rank', 'Rank', 'fa-award', 'amber', $rank ? $rank['name'] : 'Not ranked', '', $rankIcon],
     ['cash-reward', 'Cash Reward', 'fa-medal', 'amber', money_txt($earn['rank']), ''],
     ['royalty', 'Royalty Income', 'fa-crown', 'rose', money_txt($earn['level']), ''],
-    ['payout', 'Incentive Payout Balance', 'fa-wallet', 'green', money_txt($eligibleGross), 'Eligible gross · wallet-limited'],
-    ['car', 'Car Fund', 'fa-car', 'blue', $carValue, $carStatus],
-    ['tour', 'Tour Vacation', 'fa-plane', 'violet', $tourValue, $tourStatus],
+    ['payout', 'Incentive Payout Balance', 'fa-wallet', 'green', money_txt($eligibleGross), ''],
 ];
 foreach (dashboard_milestones_list(true) as $fund) {
-    [$value, $status] = member_milestone_text(member_display_milestone($u['reward_points'], $fund['target_points'], $fund['amount']));
-    $metrics[] = ['fund-' . (int)$fund['id'], $fund['name'], 'fa-flag-checkered', 'green', $value, $status];
+    $value = member_milestone_progress($u['reward_points'], $fund['target_points']);
+    $metrics[] = ['fund-' . (int)$fund['id'], $fund['name'], 'fa-flag-checkered', 'green', $value, ''];
 }
-$metrics[] = ['awards', 'Awards & Rewards', 'fa-gift', 'amber', number_format($awardsReached), 'Milestones reached'];
 $metrics[] = ['total', 'Total Income', 'fa-chart-line', 'teal', money_txt($earn['total']), ''];
 
 $activeKey = 'dashboard';
@@ -141,11 +134,36 @@ require __DIR__ . '/../includes/dash_header.php';
             <?php foreach ($metrics as $metric): [$key, $label, $icon, $tint, $value, $status] = $metric; $iconImage = $metric[6] ?? null; ?>
             <article class="md-metric" data-metric="<?= e($key) ?>">
                 <span class="md-metric-icon <?= e($tint) ?><?= $iconImage ? ' has-image' : '' ?>"><?php if ($iconImage): ?><img src="<?= e($iconImage) ?>" alt=""><?php else: ?><i class="fas <?= e($icon) ?>" aria-hidden="true"></i><?php endif; ?></span>
-                <span class="md-metric-label"><?= e($label) ?></span>
-                <strong class="md-metric-value"><?= e($value) ?></strong>
-                <?php if ($status !== ''): ?><span class="md-metric-status"><?= e($status) ?></span><?php endif; ?>
+                <div class="md-metric-body">
+                    <span class="md-metric-label"><?= e($label) ?></span>
+                    <strong class="md-metric-value"><?= e($value) ?></strong>
+                    <?php if ($status !== ''): ?><span class="md-metric-status"><?= e($status) ?></span><?php endif; ?>
+                </div>
             </article>
             <?php endforeach; ?>
+        </div>
+    </section>
+
+    <section class="md-section" aria-labelledby="rewards-list-title">
+        <div class="md-section-header"><div><span class="md-eyebrow">MATCHING POINTS</span><h2 id="rewards-list-title">Rewards reached</h2></div><a class="md-text-link" href="plan.php">View plan <span aria-hidden="true">→</span></a></div>
+        <div class="md-rewards-panel">
+            <p class="md-rewards-summary">Your matching points: <?= number_format(max(0, (int)$u['reward_points'])) ?> pts</p>
+            <?php if (!$reachedRewards): ?>
+            <p class="md-rewards-empty">No matching-point rewards reached yet.</p>
+            <?php else: ?>
+            <ul class="md-rewards-list">
+                <?php foreach ($reachedRewards as $reward): ?>
+                <li class="md-rewards-item" data-reward="<?= (int)$reward['id'] ?>">
+                    <span class="md-reward-icon"><i class="fas fa-gift" aria-hidden="true"></i></span>
+                    <span class="md-reward-details"><span class="md-reward-name"><?= e($reward['reward_title']) ?></span>
+                        <?php if ($reward['reward_type'] === 'cash' && (float)$reward['amount'] > 0): ?><span class="md-reward-amount">Fund: <?= e(money_txt($reward['amount'])) ?></span><?php endif; ?>
+                    </span>
+                    <span class="md-reward-points"><?= number_format((int)$reward['points']) ?> pts</span>
+                </li>
+                <?php endforeach; ?>
+            </ul>
+            <?php endif; ?>
+            <p class="md-rewards-note">Point milestones are informational; payment or delivery is not confirmed.</p>
         </div>
     </section>
 
@@ -166,17 +184,6 @@ require __DIR__ . '/../includes/dash_header.php';
         account and start earning commissions. Current self BV: <b><?= bv($u['self_bv']) ?></b>.
     </div>
     <?php endif; ?>
-
-    <section class="md-section" aria-labelledby="wallet-overview-title">
-        <div class="md-section-header"><div><span class="md-eyebrow">BALANCES</span><h2 id="wallet-overview-title">Wallet overview</h2></div><a class="md-text-link" href="wallet.php">View wallet <span aria-hidden="true">→</span></a></div>
-        <div class="stat-grid md-wallet-grid">
-            <div class="stat-card"><div class="st-ico"><i class="fas fa-wallet" aria-hidden="true"></i></div><div><b><?= money($u['wallet_balance']) ?></b><span>Wallet Balance<br>(includes reservations)</span></div></div>
-            <div class="stat-card gold"><div class="st-ico"><i class="fas fa-calendar-alt" aria-hidden="true"></i></div><div><b><?= money($reserved) ?></b><span>Reserved for weekly payouts</span></div></div>
-            <div class="stat-card teal"><div class="st-ico"><i class="fas fa-credit-card" aria-hidden="true"></i></div><div><b><?= money($spendable) ?></b><span>Available to spend</span></div></div>
-            <div class="stat-card teal"><div class="st-ico"><i class="fas fa-star" aria-hidden="true"></i></div><div><b><?= number_format((int)$u['reward_points']) ?> P</b><span>Points (<?= (int)$u['matched_pairs'] ?> pairs matched)</span></div></div>
-            <div class="stat-card blue"><div class="st-ico"><i class="fas fa-award" aria-hidden="true"></i></div><div><b><?= e($rank ? $rank['name'] : '—') ?></b><span>Current Rank</span></div></div>
-        </div>
-    </section>
 
 <div class="two-col">
     <div>

@@ -92,24 +92,40 @@ $p = member_joining_package(md_user($id), $plan);
 md_check($p['status'] === 'unavailable' && $p['amount'] === null, 'missing BV history makes the package unavailable');
 md_check((float)q_val('SELECT self_bv FROM users WHERE id=?', [$id]) === 3300.0, 'dashboard calculations do not rewrite saved Self BV');
 
-$before = q_row('SELECT wallet_balance,total_earned FROM users WHERE id=?', [$id]);
-$unconfigured = member_display_milestone(9, '', '');
-$notYet = member_display_milestone(9, 10, 5000);
-$reached = member_display_milestone(10, 10, 5000);
-md_check(!$unconfigured['configured'] && !$unconfigured['reached'] && $unconfigured['amount'] === null, 'missing tour settings are not treated as an earned reward');
-md_check($notYet['configured'] && !$notYet['reached'] && $notYet['points'] === 9, 'milestone displays progress before its threshold');
-md_check($reached['reached'] && (float)$reached['amount'] === 5000.0, 'milestone records the configured amount at the threshold');
-[$progressValue, $progressStatus] = member_milestone_text($notYet);
-[$reachedValue, $reachedStatus] = member_milestone_text($reached);
-md_check($progressValue === '9 pts' && strpos($progressStatus, '₹5,000.00') !== false
-    && strpos($progressStatus, 'target 10 pts') !== false, 'before the target, the card shows current points and configured amount');
-md_check($reachedValue === '10 pts' && strpos($reachedStatus, '₹5,000.00') !== false
-    && strpos($reachedStatus, 'target 10 pts') !== false && strpos($reachedStatus, 'not paid') !== false,
-    'at the target, the card still shows its target and amount without implying a payment');
-md_check(member_milestone_text($unconfigured) === ['9 pts', 'Not configured'], 'unconfigured milestones still show current points');
-md_check(!member_display_milestone(10, 0, 5000)['configured'], 'zero target disables a milestone');
-md_check(!member_display_milestone(10, '10.5', 5000)['configured'], 'fractional milestone targets are not silently rounded');
-md_check(!member_display_milestone(10, 10, -1)['configured'], 'negative milestone amount is rejected');
-$after = q_row('SELECT wallet_balance,total_earned FROM users WHERE id=?', [$id]);
-md_check($before === $after, 'displaying milestones never credits or debits a wallet');
+md_check(member_milestone_progress(50, 150) === '50pts/150pts', 'fund progress shows actual matching points against the target');
+md_check(member_milestone_progress(150, 150) === '150pts/150pts', 'the exact threshold is shown without extra status text');
+md_check(member_milestone_progress(175, 150) === '175pts/150pts', 'points above the target are not capped');
+md_check(member_milestone_progress(1000, 4294967295) === '1,000pts/4,294,967,295pts', 'large integer progress values are formatted without truncation');
+md_check(member_milestone_progress(-1, 100) === '0pts/100pts', 'invalid negative points are not displayed');
+
+// Reward definitions below are test fixtures, not actual awards or payouts.
+q('DELETE FROM award_rewards');
+foreach ([
+    [0, 'Invalid zero threshold', 'item', 0, 'active', 0],
+    [5, 'Five-point item', 'item', 0, 'active', 0],
+    [10, 'Ten-point cash', 'cash', 5000, 'active', 2],
+    [10, 'Ten-point item', 'item', 0, 'active', 1],
+    [11, 'Upcoming item', 'item', 0, 'active', 0],
+    [1, 'Inactive item', 'item', 0, 'inactive', 0],
+] as [$points, $title, $type, $amount, $status, $sort]) {
+    q('INSERT INTO award_rewards (points,reward_title,reward_type,amount,status,sort_order,created_at) VALUES (?,?,?,?,?,?,?)',
+        [$points, $title, $type, $amount, $status, $sort, now()]);
+}
+$before = [q_all('SELECT * FROM users ORDER BY id'), q_all('SELECT * FROM commissions ORDER BY id'),
+    q_all('SELECT * FROM wallet_transactions ORDER BY id'), q_all('SELECT * FROM payouts ORDER BY id'),
+    q_all('SELECT * FROM points_logs ORDER BY id'), q_all('SELECT * FROM award_rewards ORDER BY id')];
+md_check(member_reached_rewards(0) === [] && member_reached_rewards(-1) === [], 'zero and negative points do not reach a positive reward');
+md_check(member_reached_rewards(4) === [], 'upcoming and inactive rewards are excluded');
+md_check(array_column(member_reached_rewards(5), 'reward_title') === ['Five-point item'], 'a reward appears exactly at its matching-point threshold');
+$rewards = member_reached_rewards(10);
+md_check(array_column($rewards, 'reward_title') === ['Five-point item', 'Ten-point item', 'Ten-point cash'],
+    'reached active rewards are ordered by points, then sort order');
+md_check($rewards[2]['reward_type'] === 'cash' && (float)$rewards[2]['amount'] === 5000.0,
+    'the list carries the configured cash fund without recording a payment');
+md_check(array_column(member_reached_rewards(11), 'reward_title') === ['Five-point item', 'Ten-point item', 'Ten-point cash', 'Upcoming item'],
+    'an upcoming reward appears only after its threshold is reached');
+$after = [q_all('SELECT * FROM users ORDER BY id'), q_all('SELECT * FROM commissions ORDER BY id'),
+    q_all('SELECT * FROM wallet_transactions ORDER BY id'), q_all('SELECT * FROM payouts ORDER BY id'),
+    q_all('SELECT * FROM points_logs ORDER BY id'), q_all('SELECT * FROM award_rewards ORDER BY id')];
+md_check($before === $after, 'reading fund progress and rewards never changes points, awards, income, wallets or payouts');
 echo 'OK: member dashboard (' . $checks . " checks)\n";

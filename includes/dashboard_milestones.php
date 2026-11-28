@@ -30,10 +30,6 @@ function dashboard_milestone_validate(array $input)
     if ($nameLength < 2 || $nameLength > 80 || preg_match('/[\x00-\x1f\x7f]/', $name)) {
         $errors[] = 'Enter a milestone name between 2 and 80 characters.';
     }
-    $normalized = strtolower((string)preg_replace('/\s+/', ' ', $name));
-    if (in_array($normalized, ['car fund', 'tour vacation', 'tour/vacation', 'tour / vacation'], true)) {
-        $errors[] = 'Car Fund and Tour/Vacation already have their own plan settings.';
-    }
     $points = isset($input['target_points']) && is_scalar($input['target_points'])
         ? trim((string)$input['target_points']) : '';
     if (!ctype_digit($points) || strlen($points) > 10 || (float)$points < 1 || (float)$points > 4294967295) {

@@ -70,26 +70,16 @@ function member_joining_package(array $user, array $plan)
     return $result;
 }
 
-/** Informational milestone only: no commission, wallet credit or payout. */
-function member_display_milestone($points, $target, $amount)
+/** Show actual saved matching points against the configured target. */
+function member_milestone_progress($points, $target)
 {
-    $points = max(0, (int)$points);
-    $targetText = is_scalar($target) ? trim((string)$target) : '';
-    $configured = ctype_digit($targetText) && strlen($targetText) <= 10
-        && (float)$targetText > 0 && (float)$targetText <= 4294967295
-        && is_numeric($amount) && is_finite((float)$amount) && (float)$amount >= 0;
-    return ['points' => $points, 'configured' => $configured,
-        'target' => $configured ? (int)$target : null,
-        'reached' => $configured && $points >= (int)$target,
-        'amount' => $configured ? round((float)$amount, 2) : null];
+    return number_format(max(0, (int)$points)) . 'pts/' . number_format(max(0, (int)$target)) . 'pts';
 }
 
-/** Compact display text: points and configured amount remain visible at every stage. */
-function member_milestone_text(array $milestone)
+/** Reached, active recognition milestones only; this does not award or pay them. */
+function member_reached_rewards($points)
 {
-    $value = number_format($milestone['points']) . ' pts';
-    if (!$milestone['configured']) { return [$value, 'Not configured']; }
-    $status = money_txt($milestone['amount']) . ' · target ' . number_format($milestone['target']) . ' pts';
-    if ($milestone['reached']) { $status .= ' · reached, not paid'; }
-    return [$value, $status];
+    return q_all("SELECT id, points, reward_title, reward_type, amount FROM award_rewards
+                  WHERE status='active' AND points > 0 AND points <= ?
+                  ORDER BY points ASC, sort_order ASC, id ASC", [max(0, (int)$points)]);
 }

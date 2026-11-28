@@ -147,21 +147,27 @@ missing/inconsistent logs prevent a reliable calculation, it shows the amount as
 unavailable rather than inventing it. Before qualification it shows paid approved
 purchases so far.
 
-Car Fund and Tour/Vacation use the member's existing matched-pair points and can be
-configured in Superadmin → MLM Plan Settings. The existing Car Fund plan settings
-are used; Tour/Vacation is unconfigured until both its target and amount are set.
-Superadmins can add any number of separately named funds in **Dashboard Milestones**,
-each with one target and amount; active funds get separate cards. All of these are
-**display-only milestones**, not automatic wallet credits, payments or payout
+Superadmins can add named funds in **Dashboard Milestones**, each with one target
+and amount. Only active records in `dashboard_milestones` get cards; each card
+shows the member's saved matching points against the fund's target (for example,
+`50pts/150pts`). The stored fund amount is not shown on the card. The former
+hard-coded Car Fund and Tour/Vacation cards no longer appear. Their legacy settings
+remain stored in MLM Plan Settings and are not copied into the fund table: add
+active records there explicitly if those cards are wanted.
+
+The rewards list shows active `award_rewards` with a positive points threshold at
+or below the member's saved matching points, in threshold order. It does not show
+inactive or upcoming rewards. Funds and rewards are **display-only recognition**,
+not automatic wallet credits, payments, delivery confirmation or payout
 eligibility. The Rank card displays the member's saved current rank, with an optional
 image uploaded under Superadmin → Ranks. Rank images are decoded and saved as PNG;
 PHP GD and a writable, non-executable `uploads/rank-icons/` folder are required.
-The Royalty card shows existing credited `level` commissions; this release does not
-create a new royalty income stream. Award milestones show recognition reached, not
-proof of delivery. Total Income is the credited commission ledger, including
+The Royalty card shows existing credited `level` commissions; no new royalty
+income stream is created. Total Income is the credited commission ledger, including
 applicable adjustments; the payout balance is eligible gross limited by the
-available wallet, before deductions and other payout checks. Database additions
-for this release are listed separately in [DATABASE_CHANGES_1.8.54.md](DATABASE_CHANGES_1.8.54.md).
+available wallet, before deductions and other payout checks. This dashboard update
+needs no new SQL; the existing prerequisites for named funds and rank images are in
+[DATABASE_CHANGES_1.8.54.md](DATABASE_CHANGES_1.8.54.md).
 
 ## Dashboard regression tests
 
@@ -177,9 +183,17 @@ YASH_TEST_DB=yash_test_dashboard YASH_TEST_ALLOW_RESET=1 php tests/dashboard_mig
 ```
 
 `tests/dashboard_admin_http_test.mjs` additionally exercises administrator
-permissions, CSRF, fund CRUD and image uploads against a separately seeded local
-**test site** and database; see its header for its explicit safety flags and
-Node/mysql2 requirements. It must not be run against a live site.
+permissions, CSRF, fund CRUD, rewards rendering and image uploads against a
+separately seeded local **test site** and database. `tests/member_dashboard_ui_test.mjs`
+checks the member page in Chromium at desktop and mobile sizes, including long
+names, reached/inactive rewards, typography and the empty state. Both tests write
+temporary fixtures and require `YASH_TEST_DB=yash_test_*`,
+`YASH_TEST_ALLOW_WRITES=1`, and a loopback `YASH_TEST_BASE_URL`. The HTTP test
+also needs `YASH_TEST_SITE_ROOT`. Seed the test site with member `YSH100002` (with
+points) and `YSH100004` (zero points), or set the member/password environment
+overrides described in the scripts. Node.js 20+, `mysql2`, `playwright-core` and
+a Chromium executable (via `YASH_TEST_CHROMIUM` or `@sparticuz/chromium`) are
+required for the browser test. Never run either test against a live site.
 
 ## Member first login
 

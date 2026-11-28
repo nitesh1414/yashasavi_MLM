@@ -4,6 +4,11 @@ This document lists **only the additions for v1.8.54**. The earlier income and
 weekly-payout prerequisites remain in [DATABASE_CHANGES.sql](DATABASE_CHANGES.sql).
 No production database was changed as part of this work.
 
+The subsequent v1.8.55 dashboard update needs no additional schema change. It
+shows cards only for active entries in `dashboard_milestones`; legacy Car/Tour
+settings are retained but no longer create cards automatically. Add entries in
+Dashboard Milestones explicitly if those cards are desired.
+
 ## Changes
 
 1. **New `dashboard_milestones` InnoDB table:** `id`, unique `name` (up to 80

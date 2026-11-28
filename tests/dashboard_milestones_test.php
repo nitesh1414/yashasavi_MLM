@@ -45,19 +45,22 @@ $all = dashboard_milestones_list(); $active = dashboard_milestones_list(true);
 milestone_check(array_column($all, 'name') === ['Future Fund','Home Fund','Bike Fund'], 'all funds follow explicit sort order');
 milestone_check(array_column($active, 'name') === ['Home Fund','Bike Fund'], 'only active funds are selected for member cards');
 $bikeRow = $active[1];
-[$value, $status] = member_milestone_text(member_display_milestone(9, $bikeRow['target_points'], $bikeRow['amount']));
-milestone_check($value === '9 pts' && strpos($status, '₹25,000.50') !== false && strpos($status, 'target 10 pts') !== false
-    && strpos($status, 'not paid') === false, 'fund progress uses saved points, target and amount');
-[$value, $status] = member_milestone_text(member_display_milestone(10, $bikeRow['target_points'], $bikeRow['amount']));
-milestone_check($value === '10 pts' && strpos($status, 'target 10 pts') !== false && strpos($status, 'not paid') !== false,
-    'reached fund still shows its target and does not claim payment');
+milestone_check(member_milestone_progress(9, $bikeRow['target_points']) === '9pts/10pts',
+    'fund progress shows saved points and its own target');
+milestone_check(member_milestone_progress(10, $bikeRow['target_points']) === '10pts/10pts',
+    'a reached fund shows only points and target, not an amount or payment status');
 [$ok] = dashboard_milestone_save($bike, ['name'=>'Bike Fund','target_points'=>'12','amount'=>'30000','sort_order'=>'3','status'=>'inactive']);
 milestone_check($ok && count(dashboard_milestones_list(true)) === 1, 'editing can change the fund and hide it without deleting it');
 [$ok] = dashboard_milestone_save(0, ['name'=>'home fund','target_points'=>'2','amount'=>'1','sort_order'=>'0','status'=>'active']);
 milestone_check(!$ok && count(dashboard_milestones_list()) === 3, 'duplicate names are rejected using database collation');
+foreach (['Car Fund', 'Tour/Vacation'] as $legacyName) {
+    [$ok, , $legacyId] = dashboard_milestone_save(0, ['name'=>$legacyName, 'target_points'=>'20', 'amount'=>'1', 'status'=>'active']);
+    milestone_check($ok && in_array($legacyName, array_column(dashboard_milestones_list(true), 'name'), true),
+        $legacyName . ' can be configured as an active named milestone');
+    [$deleted] = dashboard_milestone_delete($legacyId);
+    milestone_check($deleted, 'configured ' . $legacyName . ' can be removed without changing the legacy settings');
+}
 foreach ([
-    ['name'=>'Car Fund','target_points'=>'1','amount'=>'1','status'=>'active'],
-    ['name'=>'Tour/Vacation','target_points'=>'1','amount'=>'1','status'=>'active'],
     ['name'=>'X','target_points'=>'1','amount'=>'1','status'=>'active'],
     ['name'=>'Bad Points','target_points'=>'0','amount'=>'1','status'=>'active'],
     ['name'=>'Fractional','target_points'=>'1.5','amount'=>'1','status'=>'active'],

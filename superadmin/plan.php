@@ -190,8 +190,8 @@ require __DIR__ . '/../includes/dash_header.php';
             </div>
         </div>
 
-        <h4 style="font-size:14px;margin:16px 0 12px">Dashboard milestones</h4>
-        <p class="form-hint" style="margin-bottom:12px">These milestones are informational only. Reaching a target does not credit a wallet, create a payout, or confirm a reward has been paid. Set Car Fund points to 0 to disable it; leave both Tour/Vacation fields blank to leave it unconfigured. <a href="milestones.php">Add or manage other named funds →</a></p>
+        <h4 style="font-size:14px;margin:16px 0 12px">Legacy Car Fund and Tour settings</h4>
+        <p class="form-hint" style="margin-bottom:12px">These existing settings are preserved but no longer create dashboard cards. To display a Car Fund, Tour or another fund, add it in <a href="milestones.php">Dashboard Milestones →</a>. Values are not copied automatically, and reaching a target does not credit a wallet or create a payout.</p>
         <div class="form-grid2">
             <div class="form-group">
                 <label>Car Fund target points</label>

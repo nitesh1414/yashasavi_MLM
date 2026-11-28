@@ -66,7 +66,7 @@ require __DIR__ . '/../includes/dash_header.php';
 <div class="two-col">
     <div class="card">
         <div class="card-title"><i class="fas fa-flag-checkered" aria-hidden="true"></i> Named Milestones</div>
-        <p class="form-hint">Each active fund has one point target and amount and appears on its own member dashboard card. These are informational only: they never credit a wallet or create a payout.</p>
+        <p class="form-hint">Each active fund appears on its own member dashboard card with the member’s points and its target. The amount is stored here but is not shown on the card. Funds are informational only: they never credit a wallet or create a payout.</p>
         <div class="table-wrap" style="box-shadow:none;margin-top:14px">
             <table class="table">
                 <thead><tr><th>Name</th><th>Target</th><th>Amount</th><th>Status</th><th>Actions</th></tr></thead>
@@ -90,7 +90,7 @@ require __DIR__ . '/../includes/dash_header.php';
                 </tbody>
             </table>
         </div>
-        <p class="form-hint" style="margin-top:12px">Car Fund and Tour/Vacation are configured separately in <a href="plan.php">MLM Plan Settings</a>.</p>
+        <p class="form-hint" style="margin-top:12px">Only active funds in this list are shown on the dashboard. Legacy Car Fund and Tour settings in <a href="plan.php">MLM Plan Settings</a> remain unchanged and are not copied here automatically; add them here if you want cards for them.</p>
     </div>
     <div class="card">
         <div class="card-title"><i class="fas fa-plus-circle" aria-hidden="true"></i> <?= $editId ? 'Edit Milestone' : 'Add Milestone' ?></div>

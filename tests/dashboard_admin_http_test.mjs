@@ -39,6 +39,9 @@ function client() {
   };
 }
 const token = text => text.match(/name="_token" value="([^"]+)"/)?.[1];
+function metric(text, key) {
+  return text.match(new RegExp('<article class="md-metric" data-metric="' + key + '">([\\s\\S]*?)<\\/article>'))?.[1] || '';
+}
 function post(values) { return new URLSearchParams(values); }
 function rankForm(values, bytes, filename = 'image.png', type = 'image/png') {
   const form = new FormData();
@@ -59,6 +62,7 @@ async function financialSnapshot() {
 }
 
 const marker = 'Test DB Marker ' + randomBytes(6).toString('hex');
+const rewardPrefix = 'Dashboard Reward Test ' + randomBytes(6).toString('hex');
 const member = client(), admin = client(), anonymous = client();
 try {
   // Prove the HTTP site really uses the explicitly selected test DB before
@@ -91,7 +95,9 @@ try {
   for (const fund of [
     { name: 'Bike Fund', target_points: '1', amount: '25000', sort_order: '2' },
     { name: 'Home Fund', target_points: '100', amount: '800000', sort_order: '1' },
-    { name: 'Study <img src=x onerror=alert(1)>', target_points: '4', amount: '123.45', sort_order: '3' },
+    { name: 'Car Fund', target_points: '20', amount: '150000', sort_order: '3' },
+    { name: 'Tour/Vacation', target_points: '30', amount: '25000', sort_order: '4' },
+    { name: 'Study <img src=x onerror=alert(1)>', target_points: '4', amount: '123.45', sort_order: '5' },
   ]) {
     result = await admin('/superadmin/milestones.php', post({ _token: csrf, action: 'save', id: '0', status: 'active', ...fund }));
     check(result.status === 302 && !!(await one('SELECT id FROM dashboard_milestones WHERE name=?', [fund.name])), 'superadmin creates ' + fund.name);
@@ -104,8 +110,44 @@ try {
   const bike = await one("SELECT * FROM dashboard_milestones WHERE name='Bike Fund'");
   const home = await one("SELECT * FROM dashboard_milestones WHERE name='Home Fund'");
   check(page.text.includes('data-metric="fund-' + bike.id + '"') && page.text.includes('data-metric="fund-' + home.id + '"'), 'each active fund has its own member card');
-  check(page.text.includes('₹25,000.00 · target 1 pts · reached, not paid') && page.text.includes('₹8,00,000.00 · target 100 pts'), 'each fund displays its own point target, amount and unpaid status');
+  const points = +(await one('SELECT reward_points FROM users WHERE username=?', [process.env.YASH_TEST_MEMBER || 'YSH100002'])).reward_points;
+  check(points > 0, 'the disposable demo member has matching points');
+  const fmt = n => n.toLocaleString('en-US');
+  const bikeCard = metric(page.text, 'fund-' + bike.id), homeCard = metric(page.text, 'fund-' + home.id);
+  check(bikeCard.includes(fmt(points) + 'pts/1pts') && homeCard.includes(fmt(points) + 'pts/100pts')
+    && !bikeCard.includes('md-metric-status') && !homeCard.includes('md-metric-status')
+    && !bikeCard.includes('₹25,000') && !homeCard.includes('₹8,00,000'), 'fund cards show only saved points against their own targets');
+  const car = await one("SELECT id FROM dashboard_milestones WHERE name='Car Fund'");
+  const tour = await one("SELECT id FROM dashboard_milestones WHERE name='Tour/Vacation'");
+  check(metric(page.text, 'fund-' + car.id).includes(fmt(points) + 'pts/20pts')
+    && metric(page.text, 'fund-' + tour.id).includes(fmt(points) + 'pts/30pts'), 'Car and Tour display only as explicitly configured named funds');
+  check(!metric(page.text, 'car') && !metric(page.text, 'tour') && !metric(page.text, 'awards')
+    && !page.text.includes('wallet-overview-title'), 'hard-coded Car/Tour, rewards count and Wallet overview are removed');
+  check(metric(page.text, 'rank') && !metric(page.text, 'rank').includes('Current rank')
+    && metric(page.text, 'payout') && !metric(page.text, 'payout').includes('Eligible gross'), 'unwanted rank and payout card labels are removed');
   check(page.text.includes('Study &lt;img src=x onerror=alert(1)&gt;') && !page.text.includes('Study <img src=x'), 'fund names are HTML-escaped on the member page');
+
+  const rewardIds = [];
+  for (const reward of [
+    [points, rewardPrefix + ' <img src=x onerror=alert(1)>', 'cash', 1234, 'active', 2],
+    [points, rewardPrefix + ' First', 'item', 0, 'active', 1],
+    [points + 1, rewardPrefix + ' Upcoming', 'item', 0, 'active', 0],
+    [points, rewardPrefix + ' Inactive', 'item', 0, 'inactive', 0],
+    [0, rewardPrefix + ' Invalid', 'item', 0, 'active', 0],
+  ]) {
+    const [result] = await db.query('INSERT INTO award_rewards (points,reward_title,reward_type,amount,status,sort_order,created_at) VALUES (?,?,?,?,?,?,NOW())', reward);
+    rewardIds.push(result.insertId);
+  }
+  page = await member('/user/index.php');
+  const rewardTag = id => 'data-reward="' + id + '"';
+  check(page.text.includes(rewardTag(rewardIds[0])) && page.text.includes(rewardTag(rewardIds[1]))
+    && rewardIds.slice(2).every(id => !page.text.includes(rewardTag(id))), 'reward list contains only reached, active positive thresholds');
+  check(page.text.indexOf(rewardTag(rewardIds[1])) < page.text.indexOf(rewardTag(rewardIds[0])), 'rewards with the same threshold respect sort order');
+  check(page.text.includes(rewardPrefix + ' &lt;img src=x onerror=alert(1)&gt;') && !page.text.includes(rewardPrefix + ' <img src=x')
+    && page.text.includes('Fund: ₹1,234.00'), 'reward titles are escaped and cash fund amounts are shown');
+  check(page.text.includes('Your matching points: ' + fmt(points) + ' pts')
+    && page.text.includes('payment or delivery is not confirmed'), 'reward list identifies current points without claiming payment or delivery');
+
   await admin('/superadmin/milestones.php', post({ _token: csrf, action: 'save', id: String(bike.id), name: 'Bike Fund', target_points: '8', amount: '27000', status: 'inactive', sort_order: '2' }));
   page = await member('/user/index.php');
   check(!page.text.includes('data-metric="fund-' + bike.id + '"') && page.text.includes('data-metric="fund-' + home.id + '"'), 'inactive funds disappear without affecting other cards');
@@ -168,5 +210,6 @@ try {
   console.log('OK: dashboard HTTP security (' + checks + ' checks)');
 } finally {
   await db.query('DELETE FROM dashboard_milestones WHERE name=?', [marker]).catch(() => {});
+  await db.query('DELETE FROM award_rewards WHERE reward_title LIKE ?', [rewardPrefix + '%']).catch(() => {});
   await db.end();
 }

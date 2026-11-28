@@ -76,8 +76,9 @@ calc_eq($u['matched_pairs'], 1, 'matched pair count follows both leg BV');
 calc_eq($u['reward_points'], 1, 'reward points follow the configured matched-pair rate');
 $rank = q_row('SELECT * FROM ranks WHERE id=?', [$u['rank_id']]);
 calc_check($rank && $rank['name'] === 'Silver Star' && (int)$rank['min_points'] === 1, 'current rank comes from the member’s persisted rank ID');
-calc_eq(q_val("SELECT COUNT(*) FROM award_rewards WHERE status='active' AND points>0 AND points<=?", [$u['reward_points']]), 1,
-    'award card counts configured recognition thresholds reached, not payments');
+$reachedRewards = member_reached_rewards($u['reward_points']);
+calc_check(count($reachedRewards) === 1 && (int)$reachedRewards[0]['points'] === 1,
+    'reward list selects the reached recognition threshold, not a payment');
 $earn = user_earnings_breakdown($a);
 foreach (['sponsor'=>600,'binary'=>450,'sponsor_matching'=>225,'rank'=>3000,'level'=>1250,'total'=>5525] as $type=>$amount) {
     calc_eq($earn[$type], $amount, $type . ' income matches the underlying credited commission events');
