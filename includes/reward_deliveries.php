@@ -4,6 +4,14 @@
  * not create commissions, debit/credit wallets, or transfer cash. A change to
  * the current status and its immutable history row commit in one transaction.
  */
+require_once __DIR__ . '/reward_delivery_upgrade.php';
+
+/** Human-readable labels shared by the member and superadmin panels. */
+function reward_delivery_label($status)
+{
+    $labels = ['delivered' => 'Delivered', 'in_process' => 'In process', 'not_delivered' => 'Not delivered'];
+    return $labels[$status] ?? 'Status unavailable';
+}
 
 /** Fail closed if storage is missing, incompatible, or nontransactional. */
 function reward_delivery_storage_ready()
@@ -35,6 +43,8 @@ function reward_delivery_storage_ready()
             if (empty($columnMap[$table][$field])) { return false; }
         }
     }
+    // An old or partially upgraded enum cannot safely record all three states.
+    if (reward_delivery_1858_needs_upgrade()) { return false; }
     $primary = q_all("SELECT COLUMN_NAME FROM information_schema.STATISTICS
                       WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='reward_delivery_status' AND INDEX_NAME='PRIMARY'
                       ORDER BY SEQ_IN_INDEX");
@@ -79,17 +89,18 @@ function reward_delivery_has_history($field, $id)
 }
 
 /**
- * Change a single member/reward pair. Eligibility is rechecked under locks for
- * delivery; corrections may reverse a prior delivery even after a member loses
- * points or the reward becomes inactive. Duplicate submissions are no-ops.
+ * Change a single member/reward pair. Eligibility is rechecked under locks
+ * before delivery or starting processing. A previous delivery may be corrected
+ * to in process or not delivered even after eligibility changes; in-process
+ * records can likewise be corrected to not delivered. Duplicates are no-ops.
  */
 function reward_delivery_set_status($userId, $rewardId, $status, $adminId)
 {
     if (!reward_delivery_storage_ready()) {
-        return [false, 'Reward delivery storage is unavailable. Apply DATABASE_CHANGES_1.8.57.sql first.'];
+        return [false, 'Reward delivery storage is unavailable. Review DATABASE_CHANGES_1.8.57.md and DATABASE_CHANGES_1.8.58.md.'];
     }
     $userId = (int)$userId; $rewardId = (int)$rewardId; $adminId = (int)$adminId;
-    if ($userId < 1 || $rewardId < 1 || $adminId < 1 || !in_array($status, ['delivered', 'not_delivered'], true)) {
+    if ($userId < 1 || $rewardId < 1 || $adminId < 1 || !in_array($status, ['delivered', 'in_process', 'not_delivered'], true)) {
         return [false, 'Invalid reward delivery request.'];
     }
     return db_tx(function () use ($userId, $rewardId, $status, $adminId) {
@@ -100,9 +111,15 @@ function reward_delivery_set_status($userId, $rewardId, $status, $adminId)
         if (!$member || !$reward || !$admin) { return [false, 'Member, reward or active superadmin not found.']; }
         $current = q_row('SELECT status FROM reward_delivery_status WHERE user_id=? AND reward_id=? FOR UPDATE', [$userId, $rewardId]);
         $oldStatus = $current ? $current['status'] : 'not_delivered';
-        if ($oldStatus === $status) { return [true, 'The reward is already marked ' . ($status === 'delivered' ? 'delivered.' : 'not delivered.')]; }
-        if ($status === 'delivered' && ($reward['status'] !== 'active' || (int)$reward['points'] < 1
-            || (int)$member['reward_points'] < (int)$reward['points'])) {
+        if (!in_array($oldStatus, ['delivered', 'in_process', 'not_delivered'], true)) {
+            return [false, 'The recorded reward status is invalid. Inspect delivery storage before making a change.'];
+        }
+        if ($oldStatus === $status) { return [true, 'The reward is already marked ' . strtolower(reward_delivery_label($status)) . '.']; }
+        $eligible = $reward['status'] === 'active' && (int)$reward['points'] > 0
+            && (int)$member['reward_points'] >= (int)$reward['points'];
+        // Moving an existing delivered record back to processing is a correction,
+        // not a new eligibility claim. Starting processing still requires eligibility.
+        if (!$eligible && ($status === 'delivered' || ($status === 'in_process' && $oldStatus !== 'delivered'))) {
             return [false, 'This member is no longer eligible for this active reward. No status was changed.'];
         }
         $time = now();
@@ -118,8 +135,6 @@ function reward_delivery_set_status($userId, $rewardId, $status, $adminId)
             q('INSERT INTO reward_delivery_status (user_id,reward_id,status,updated_by,updated_at,last_event_id) VALUES (?,?,?,?,?,?)',
                 [$userId, $rewardId, $status, $adminId, $time, $eventId]);
         }
-        return [true, $status === 'delivered'
-            ? 'Reward marked delivered. This records a confirmation only; no payment was made.'
-            : 'Reward marked not delivered. The correction was added to the delivery history.'];
+        return [true, 'Reward marked ' . strtolower(reward_delivery_label($status)) . '. The change was added to the delivery history.'];
     });
 }

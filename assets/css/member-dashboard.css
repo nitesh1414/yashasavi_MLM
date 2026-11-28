@@ -152,6 +152,7 @@ body.member-dashboard-page { background: #f4f7f5; color: #173427; }
 .md-rewards-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); gap: 8px; margin: 0; padding: 0; list-style: none; }
 .md-rewards-item { display: flex; align-items: center; flex-wrap: wrap; min-width: 0; gap: 8px; padding: 9px; border: 1px solid #ccd3d0; border-radius: 11px; }
 .md-rewards-item.is-delivered { background: #ddf3e2; border-color: #77b98a; }
+.md-rewards-item.is-in-process { background: #fff3d6; border-color: #c9a14b; }
 .md-rewards-item.is-not-delivered { background: #fbe4e2; border-color: #d99a93; }
 .md-rewards-item.is-unavailable { background: #ededed; border-color: #bbb; }
 .md-reward-icon { display: grid; place-items: center; flex: 0 0 30px; height: 30px; border-radius: 10px; background: rgba(255,255,255,.65); }
@@ -162,6 +163,7 @@ body.member-dashboard-page { background: #f4f7f5; color: #173427; }
 .md-reward-status { display: inline-flex; align-items: center; gap: 4px; }
 .md-reward-status::before { content: ''; display: inline-block; width: 8px; height: 8px; flex: 0 0 8px; border-radius: 50%; background: #717171; }
 .is-delivered .md-reward-status::before { background: #178446; }
+.is-in-process .md-reward-status::before { background: #9a6500; }
 .is-not-delivered .md-reward-status::before { background: #b52c22; }
 .md-rewards-summary, .md-rewards-empty { margin: 0; font-size: 12px; line-height: 1.45; }
 .md-rewards-summary { margin-bottom: 8px; }

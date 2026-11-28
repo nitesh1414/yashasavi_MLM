@@ -756,6 +756,8 @@ table.dataTable td.dataTables_empty { text-align: center; padding: 26px; color: 
     .team-filter-buttons { display: flex; flex-wrap: wrap; gap: 6px; max-width: 100%; }
     .reward-tabs { margin: 14px 0; }
     .reward-delivery-table { min-width: 1000px; }
+    .reward-delivery-actions { display: flex; flex-wrap: wrap; gap: 6px; min-width: 210px; max-width: 310px; }
+    .reward-delivery-actions .btn:disabled { opacity: .55; cursor: default; }
     /* IDs and status labels should remain readable; the table scrolls instead
        of breaking a member ID or phone number across lines. */
     .team-list-table td:first-child, .team-list-table td:nth-child(2) small,

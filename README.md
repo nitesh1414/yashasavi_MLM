@@ -152,19 +152,21 @@ and amount. Only active records in `dashboard_milestones` get cards; each card
 shows the member's saved matching points against the fund's target (for example,
 `50pts/150pts`). The stored fund amount is not shown on the card. The former
 hard-coded Car Fund and Tour/Vacation cards no longer appear. Their legacy settings
-remain stored in MLM Plan Settings and are not copied into the fund table: add
-active records there explicitly if those cards are wanted.
+remain stored in the database but have been removed from the MLM Plan Settings
+screen and are not copied into the fund table: add active records there explicitly
+if those cards are wanted.
 
 The Rewards section shows active `award_rewards` with a positive threshold at
 or below the member's saved matching points, in threshold order; inactive and
-upcoming rewards are hidden. Superadmin → Reward Deliveries lists eligible
-member/reward pairs and lets an active superadmin mark a reward delivered or
-correct a previous confirmation. Green means confirmed; red means no current
-confirmation. A neutral status is shown if storage is unavailable. Delivery
-changes are recorded in an audit history and **do not** make payments or change
-wallets. Past deliveries are not inferred from legacy award credits. See
-[DATABASE_CHANGES_1.8.57.md](DATABASE_CHANGES_1.8.57.md) for migration, audit,
-editing and deletion safeguards.
+upcoming rewards are hidden. Superadmin → Reward Deliveries lets an active
+superadmin mark eligible rewards **Delivered**, **In process** or **Not delivered**
+and correct earlier statuses. Members see green, amber or red respectively; a
+neutral status appears if storage is unavailable. Changes are recorded in an
+audit history and **do not** make payments or change wallets. Past deliveries
+are not inferred from legacy award credits. See
+[DATABASE_CHANGES_1.8.58.md](DATABASE_CHANGES_1.8.58.md) for the current migration
+and [DATABASE_CHANGES_1.8.57.md](DATABASE_CHANGES_1.8.57.md) for audit, editing
+and deletion safeguards.
 
 In My Team, **All** means the full placement downline, **Left** and **Right**
 mean the respective placement subtrees, and **Direct** means members sponsored
@@ -180,7 +182,8 @@ income stream is created. Total Income is the credited commission ledger, includ
 applicable adjustments; the payout balance is eligible gross limited by the
 available wallet, before deductions and other payout checks. Earlier prerequisites
 for named funds and rank images are in [DATABASE_CHANGES_1.8.54.md](DATABASE_CHANGES_1.8.54.md).
-The v1.8.57 reward-delivery feature needs its own additive migration described above.
+Existing installations also need the v1.8.57 reward-delivery migration and the
+v1.8.58 status-enum upgrade described above.
 
 ## Dashboard regression tests
 
@@ -204,12 +207,16 @@ names, reached/inactive rewards, typography and the empty state.
 `tests/panel_theme_ui_test.mjs` checks the shared appearance and interactions
 across member, admin and superadmin pages at desktop and phone widths; it also
 checks print layouts if the fixture has a weekly statement.
-`tests/rewards_team_ui_test.mjs` covers role/CSRF protection, delivery and
-correction, audit safeguards, pagination, team subtrees, direct sponsorship and
-mobile/no-JavaScript behavior. It temporarily creates members and rewards and
-renames a delivery table to test an incomplete migration. Its documented demo
-tree must have a free root-right position, a member with left/right children and
-a left grandchild, and free fixture positions beneath the latter two branches.
+`tests/rewards_team_ui_test.mjs` covers role/CSRF protection, all three delivery
+states and corrections, retained legacy plan values, audit safeguards, pagination,
+team subtrees, direct sponsorship and mobile/no-JavaScript behavior. It creates
+temporary fixtures and temporarily renames a delivery table and narrows a status
+enum containing no In process values to simulate incomplete migrations. Its documented demo tree must have
+a free root-right position, a member with left/right children and a left grandchild,
+and free fixture positions beneath the latter two branches.
+`tests/reward_delivery_upgrade_http_test.mjs` temporarily narrows both enums and
+runs the generic upgrade against a dedicated seeded test site; it refuses to
+narrow a schema containing In process or invalid statuses.
 
 These tests write temporary fixtures and require `YASH_TEST_DB=yash_test_*`,
 `YASH_TEST_ALLOW_WRITES=1`, and a loopback `YASH_TEST_BASE_URL`. The HTTP test

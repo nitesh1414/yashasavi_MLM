@@ -3,7 +3,7 @@
  * Upgrade an EXISTING installation to the current schema — without data loss.
  *
  * Safe to run any number of times: everything it does is either
- * "create if missing", "add column if missing" or "insert row if missing".
+ * "create if missing", "add column if missing", "widen a known enum" or "insert row if missing".
  * Distributors, teams, orders, commissions and wallets are never touched.
  *
  * Open it in the browser:  /install/upgrade.php
@@ -19,6 +19,7 @@ if (!is_file($configFile)) {
 }
 require_once dirname(__DIR__) . '/includes/init.php';
 require_once __DIR__ . '/seed.php';   /* defines seed_database() + install_schema() — no side effects */
+require_once dirname(__DIR__) . '/includes/reward_delivery_upgrade.php';
 
 require_superadmin();
 
@@ -142,6 +143,7 @@ function ug_needs_upgrade($pdo)
               'reward_delivery_events', 'reward_delivery_status'] as $table) {
         if (!ug_table_exists($table)) { return true; }
     }
+    if (reward_delivery_1858_needs_upgrade()) { return true; }
     if (!ug_table_exists('settings') || q_val("SELECT svalue FROM settings WHERE skey = 'income_lock_1850'") !== '1') {
         return true;
     }
@@ -190,6 +192,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if (!$createdTables) {
             $log[] = 'All tables already present.';
         }
+        $widenedDeliveryColumns = reward_delivery_1858_upgrade();
+        $log[] = $widenedDeliveryColumns
+            ? 'Reward delivery status and history support In process.'
+            : 'Reward delivery status and history already support In process.';
         // Install the permanent coordination row without marking the new
         // income rules ready. Only a reviewed reconciliation can do that.
         q("INSERT IGNORE INTO settings (skey, svalue) VALUES ('income_lock_1850', '1')");
@@ -489,9 +495,8 @@ code{background:#f0f6ef;border:1px solid #dbe5db;padding:1px 6px;border-radius:6
             <?php else: ?>
                 <div class="creds" style="background:#fff8e6;border-color:#efd9a0">
                     <strong class="warn">⚠ This installation uses an older database schema.</strong>
-                    <p class="note">New income types (sponsor matching, car fund, award rewards, retail),
-                    points system, caps and the official product catalogue need the current schema —
-                    that is why some pages currently show an error.</p>
+                    <p class="note">One or more required tables, columns or status values need updating.
+                    Review the relevant database-change guides and back up the database before continuing.</p>
                 </div>
             <?php endif; ?>
 

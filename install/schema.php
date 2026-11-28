@@ -463,7 +463,7 @@ return [
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
     user_id INT UNSIGNED NOT NULL,
     reward_id INT UNSIGNED NOT NULL,
-    status ENUM('not_delivered','delivered') NOT NULL,
+    status ENUM('not_delivered','delivered','in_process') NOT NULL,
     member_username VARCHAR(20) NOT NULL,
     member_name VARCHAR(120) NOT NULL,
     reward_title VARCHAR(180) NOT NULL,
@@ -482,7 +482,7 @@ return [
 "CREATE TABLE IF NOT EXISTS reward_delivery_status (
     user_id INT UNSIGNED NOT NULL,
     reward_id INT UNSIGNED NOT NULL,
-    status ENUM('not_delivered','delivered') NOT NULL,
+    status ENUM('not_delivered','delivered','in_process') NOT NULL,
     updated_by INT UNSIGNED NOT NULL,
     updated_at DATETIME NOT NULL,
     last_event_id BIGINT UNSIGNED NOT NULL,

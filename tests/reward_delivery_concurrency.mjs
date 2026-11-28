@@ -16,7 +16,7 @@ if (!/^yash_test_[a-z0-9_]+$/.test(dbName) || process.env.YASH_TEST_ALLOW_WRITES
 const connect = () => mysql.createConnection({ host: process.env.DB_HOST || '127.0.0.1', user: process.env.DB_USER || 'root',
   password: process.env.DB_PASS || '', database: dbName });
 const db = await connect(); const lock = await connect();
-let checks = 0, locked = false;
+let checks = 0, locked = false, restorePoints = null;
 const rewardIds = [], prefix = 'Race ' + randomBytes(5).toString('hex');
 function check(ok, message) { if (!ok) throw new Error('FAIL: ' + message); checks++; console.log('PASS: ' + message); }
 async function rows(sql, args = []) { return (await db.query(sql, args))[0]; }
@@ -59,6 +59,7 @@ try {
   if (!member || Number(member.reward_points) < 1) throw new Error('A positive-point demo member is required.');
   const reward = await createReward(member.reward_points, prefix + ' duplicate');
   const raceReward = await createReward(member.reward_points, prefix + ' identity');
+  const eligibilityReward = await createReward(member.reward_points, prefix + ' eligibility');
   const adminClients = [];
   for (const base of bases) {
     const m = client(base); let page = await m('/login.php');
@@ -80,11 +81,38 @@ try {
     && Number((await one('SELECT COUNT(*) n FROM reward_delivery_events WHERE user_id=? AND reward_id=?', [member.id,reward])).n) === 1,
     'simultaneous delivered submissions commit one status and one history event');
   result = await together('SELECT id FROM users WHERE id=? FOR UPDATE', [member.id],
+    () => adminClients[0].request('/superadmin/reward_deliveries.php', form(adminClients[0].csrf, reward, 'in_process')),
+    () => adminClients[1].request('/superadmin/reward_deliveries.php', form(adminClients[1].csrf, reward, 'in_process')));
+  check(result.every(r => r.status === 302) && (await one('SELECT status FROM reward_delivery_status WHERE user_id=? AND reward_id=?', [member.id,reward])).status === 'in_process'
+    && Number((await one('SELECT COUNT(*) n FROM reward_delivery_events WHERE user_id=? AND reward_id=?', [member.id,reward])).n) === 2,
+    'simultaneous in-process corrections commit only one additional history event');
+  result = await together('SELECT id FROM users WHERE id=? FOR UPDATE', [member.id],
     () => adminClients[0].request('/superadmin/reward_deliveries.php', form(adminClients[0].csrf, reward, 'not_delivered')),
     () => adminClients[1].request('/superadmin/reward_deliveries.php', form(adminClients[1].csrf, reward, 'not_delivered')));
   check(result.every(r => r.status === 302) && (await one('SELECT status FROM reward_delivery_status WHERE user_id=? AND reward_id=?', [member.id,reward])).status === 'not_delivered'
-    && Number((await one('SELECT COUNT(*) n FROM reward_delivery_events WHERE user_id=? AND reward_id=?', [member.id,reward])).n) === 2,
-    'simultaneous corrections commit only one additional history event');
+    && Number((await one('SELECT COUNT(*) n FROM reward_delivery_events WHERE user_id=? AND reward_id=?', [member.id,reward])).n) === 3,
+    'simultaneous not-delivered corrections commit only one additional history event');
+  result = await together('SELECT id FROM users WHERE id=? FOR UPDATE', [member.id],
+    () => adminClients[0].request('/superadmin/reward_deliveries.php', form(adminClients[0].csrf, reward, 'in_process')),
+    () => adminClients[1].request('/superadmin/reward_deliveries.php', form(adminClients[1].csrf, reward, 'delivered')));
+  const changes = await rows('SELECT id,status FROM reward_delivery_events WHERE user_id=? AND reward_id=? ORDER BY id', [member.id,reward]);
+  const current = await one('SELECT s.status,e.status event_status,s.last_event_id FROM reward_delivery_status s JOIN reward_delivery_events e ON e.id=s.last_event_id WHERE s.user_id=? AND s.reward_id=?', [member.id,reward]);
+  check(result.every(r => r.status === 302) && changes.length === 5
+    && ['delivered','in_process'].every(status => changes.slice(-2).some(event => event.status === status))
+    && current.status === current.event_status && Number(current.last_event_id) === Number(changes.at(-1).id),
+    'concurrent different statuses serialize and the current status matches the latest audit event');
+
+  await lock.beginTransaction(); locked = true;
+  await lock.query('SELECT id FROM users WHERE id=? FOR UPDATE', [member.id]);
+  const pendingEligibility = adminClients[0].request('/superadmin/reward_deliveries.php', form(adminClients[0].csrf, eligibilityReward, 'in_process'));
+  await new Promise(resolve => setTimeout(resolve, 600));
+  await lock.query('UPDATE users SET reward_points=0 WHERE id=?', [member.id]);
+  await lock.commit(); locked = false; restorePoints = { id: member.id, points: member.reward_points };
+  const eligibilityResult = await pendingEligibility;
+  check(eligibilityResult.status === 302 && !(await one('SELECT user_id FROM reward_delivery_status WHERE user_id=? AND reward_id=?', [member.id,eligibilityReward]))
+    && Number((await one('SELECT COUNT(*) n FROM reward_delivery_events WHERE user_id=? AND reward_id=?', [member.id,eligibilityReward])).n) === 0,
+    'eligibility is rechecked under the member lock before starting processing');
+  await db.query('UPDATE users SET reward_points=? WHERE id=?', [restorePoints.points,restorePoints.id]); restorePoints = null;
   const editForm = { _token: adminClients[1].csrf, action: 'save', points: String(member.reward_points), reward_title: prefix + ' changed',
     reward_type: 'item', amount: '0', description: '', status: 'active', sort_order: '0' };
   result = await together('SELECT id FROM award_rewards WHERE id=? FOR UPDATE', [raceReward],
@@ -98,6 +126,7 @@ try {
   console.log('OK: reward delivery concurrency (' + checks + ' checks)');
 } finally {
   if (locked) await lock.rollback().catch(() => {});
+  if (restorePoints) await db.query('UPDATE users SET reward_points=? WHERE id=?', [restorePoints.points,restorePoints.id]).catch(() => {});
   for (const id of rewardIds) {
     await db.query('DELETE FROM reward_delivery_status WHERE reward_id=?', [id]).catch(() => {});
     await db.query('DELETE FROM reward_delivery_events WHERE reward_id=?', [id]).catch(() => {});

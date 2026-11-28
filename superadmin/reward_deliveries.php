@@ -9,7 +9,7 @@ $view = get_str('view') === 'history' ? 'history' : 'eligible';
 $search = get_str('q');
 $rewardFilter = max(0, get_int('reward'));
 $statusFilter = get_str('status', 'all');
-if (!in_array($statusFilter, ['all', 'delivered', 'not_delivered'], true) || !$ready) { $statusFilter = 'all'; }
+if (!in_array($statusFilter, ['all', 'delivered', 'in_process', 'not_delivered'], true) || !$ready) { $statusFilter = 'all'; }
 $page = max(1, get_int('page', 1));
 $baseParams = ['view' => $view];
 if ($search !== '') { $baseParams['q'] = $search; }
@@ -53,6 +53,7 @@ if ($view === 'eligible') {
         $params[] = '%' . $search . '%'; $params[] = '%' . $search . '%'; $params[] = '%' . $search . '%';
     }
     if ($statusFilter === 'delivered') { $where .= " AND d.status='delivered'"; }
+    if ($statusFilter === 'in_process') { $where .= " AND d.status='in_process'"; }
     if ($statusFilter === 'not_delivered') { $where .= " AND (d.status IS NULL OR d.status='not_delivered')"; }
     $total = (int)q_val('SELECT COUNT(*)' . $from . $where, $params);
     $pages = max(1, (int)ceil($total / $perPage));
@@ -80,6 +81,7 @@ if ($view === 'eligible') {
         " ORDER BY e.id DESC LIMIT $perPage OFFSET $offset", $params);
 }
 
+$deliveryBadgeTypes = ['delivered' => 'success', 'in_process' => 'warning', 'not_delivered' => 'danger'];
 $activeKey = 'reward-deliveries';
 $pageTitle = 'Reward Deliveries';
 require __DIR__ . '/_nav.php';
@@ -91,13 +93,12 @@ require __DIR__ . '/../includes/dash_header.php';
         <span><i class="fas fa-gift" aria-hidden="true"></i> Reward deliveries</span>
         <a class="btn btn-light btn-sm" href="rewards.php">Manage rewards</a>
     </div>
-    <p class="form-hint">Eligibility uses saved matching points and active reward thresholds. Marking delivery records a confirmation only; it does not credit a wallet or make a payment.</p>
     <nav class="team-filter-buttons reward-tabs" aria-label="Reward delivery views">
         <a class="btn btn-sm <?= $view === 'eligible' ? 'btn-primary' : 'btn-light' ?>" href="reward_deliveries.php?view=eligible"<?= $view === 'eligible' ? ' aria-current="page"' : '' ?>>Eligible members</a>
         <a class="btn btn-sm <?= $view === 'history' ? 'btn-primary' : 'btn-light' ?>" href="reward_deliveries.php?view=history"<?= $view === 'history' ? ' aria-current="page"' : '' ?>>Delivery history</a>
     </nav>
     <?php if (!$ready): ?>
-    <div class="alert alert-warning">Delivery status is unavailable. Check that the required InnoDB tables and foreign keys exist, and apply DATABASE_CHANGES_1.8.57.sql after a backup. No delivery changes can be made until storage is ready.</div>
+    <div class="alert alert-warning">Delivery status is unavailable. Check the required tables, foreign keys and status columns. Review DATABASE_CHANGES_1.8.57.md and DATABASE_CHANGES_1.8.58.md after taking a backup. No delivery changes can be made until storage is ready.</div>
     <?php endif; ?>
 
     <form method="get" class="filter-form">
@@ -117,6 +118,7 @@ require __DIR__ . '/../includes/dash_header.php';
             <select class="form-control" id="delivery-status" name="status"<?= $ready ? '' : ' disabled' ?>>
                 <option value="all">All statuses</option>
                 <option value="not_delivered"<?= $statusFilter === 'not_delivered' ? ' selected' : '' ?>>Not delivered</option>
+                <option value="in_process"<?= $statusFilter === 'in_process' ? ' selected' : '' ?>>In process</option>
                 <option value="delivered"<?= $statusFilter === 'delivered' ? ' selected' : '' ?>>Delivered</option>
             </select></div>
         <button class="btn btn-primary" type="submit">Search</button>
@@ -139,17 +141,19 @@ require __DIR__ . '/../includes/dash_header.php';
                     <td><?= e($row['reward_title']) ?><?php if ($row['reward_type'] === 'cash' && (float)$row['amount'] > 0): ?><br><small>Fund: <?= e(money_txt($row['amount'])) ?></small><?php endif; ?></td>
                     <td><?= number_format((int)$row['reward_points']) ?> pts</td>
                     <td><?= number_format((int)$row['points']) ?> pts</td>
-                    <td><?= $row['delivery_status'] === 'delivered' ? badge('Delivered', 'success') : ($row['delivery_status'] === 'not_delivered' ? badge('Not delivered', 'danger') : badge('Unavailable', 'secondary')) ?></td>
+                    <td><?= badge(reward_delivery_label($row['delivery_status']), $deliveryBadgeTypes[$row['delivery_status']] ?? 'secondary') ?></td>
                     <td><?= e(dmy($row['updated_at'], true)) ?></td>
                     <td>
-                    <?php if ($ready): $isDelivered = $row['delivery_status'] === 'delivered'; ?>
-                        <form method="post" action="<?= e($urlFor($page)) ?>" onsubmit="return confirm('<?= $isDelivered ? 'Correct this status to not delivered? This does not reverse any payment.' : 'Confirm this reward was delivered? This only records a status.' ?>')">
+                    <?php if ($ready && isset($deliveryBadgeTypes[$row['delivery_status']])): ?>
+                        <form class="reward-delivery-actions" method="post" action="<?= e($urlFor($page)) ?>" onsubmit="return confirm('Record this delivery status change? This does not make or reverse a payment.')">
                             <?= csrf_field() ?>
                             <input type="hidden" name="action" value="set_delivery">
                             <input type="hidden" name="user_id" value="<?= (int)$row['user_id'] ?>">
                             <input type="hidden" name="reward_id" value="<?= (int)$row['reward_id'] ?>">
-                            <input type="hidden" name="delivery_status" value="<?= $isDelivered ? 'not_delivered' : 'delivered' ?>">
-                            <button class="btn <?= $isDelivered ? 'btn-light' : 'btn-primary' ?> btn-sm" type="submit" aria-label="<?= e(($isDelivered ? 'Mark not delivered: ' : 'Mark delivered: ') . $row['username'] . ', ' . $row['reward_title']) ?>"><?= $isDelivered ? 'Mark not delivered' : 'Mark delivered' ?></button>
+                            <?php foreach (['delivered' => 'btn-primary', 'in_process' => 'btn-gold', 'not_delivered' => 'btn-light'] as $choice => $style):
+                                $actionLabel = 'Mark ' . strtolower(reward_delivery_label($choice)); ?>
+                            <button class="btn <?= e($style) ?> btn-sm" type="submit" name="delivery_status" value="<?= e($choice) ?>" aria-label="<?= e($actionLabel . ': ' . $row['username'] . ', ' . $row['reward_title']) ?>"<?= $row['delivery_status'] === $choice ? ' disabled title="Current status"' : '' ?>><?= e($actionLabel) ?></button>
+                            <?php endforeach; ?>
                         </form>
                     <?php else: ?>—<?php endif; ?>
                     </td>
@@ -167,17 +171,19 @@ require __DIR__ . '/../includes/dash_header.php';
                     <td><?= e($row['member_username']) ?><br><small><?= e($row['member_name']) ?></small></td>
                     <td><?= e($row['reward_title']) ?> <small>(<?= number_format((int)$row['required_points']) ?> pts required)</small></td>
                     <td><?= number_format((int)$row['member_points']) ?> pts</td>
-                    <td><?= $row['status'] === 'delivered' ? badge('Delivered', 'success') : badge('Not delivered', 'danger') ?></td>
+                    <td><?= badge(reward_delivery_label($row['status']), $deliveryBadgeTypes[$row['status']] ?? 'secondary') ?></td>
                     <td><?= e($row['admin_name']) ?><br><small><?= e($row['admin_username']) ?></small></td>
                     <td>
-                    <?php if ($row['status'] === 'delivered' && $row['current_event_id']): ?>
-                        <form method="post" action="<?= e($urlFor($page)) ?>" onsubmit="return confirm('Correct this status to not delivered? This does not reverse any payment.')">
+                    <?php if ($row['current_event_id'] && in_array($row['status'], ['delivered', 'in_process'], true)): ?>
+                        <form class="reward-delivery-actions" method="post" action="<?= e($urlFor($page)) ?>" onsubmit="return confirm('Correct this delivery status? This does not make or reverse a payment.')">
                             <?= csrf_field() ?>
                             <input type="hidden" name="action" value="set_delivery">
                             <input type="hidden" name="user_id" value="<?= (int)$row['user_id'] ?>">
                             <input type="hidden" name="reward_id" value="<?= (int)$row['reward_id'] ?>">
-                            <input type="hidden" name="delivery_status" value="not_delivered">
-                            <button class="btn btn-light btn-sm" type="submit" aria-label="<?= e('Mark not delivered: ' . $row['member_username'] . ', ' . $row['reward_title']) ?>">Mark not delivered</button>
+                            <?php if ($row['status'] === 'delivered'): ?>
+                            <button class="btn btn-gold btn-sm" type="submit" name="delivery_status" value="in_process" aria-label="<?= e('Mark in process: ' . $row['member_username'] . ', ' . $row['reward_title']) ?>">Mark in process</button>
+                            <?php endif; ?>
+                            <button class="btn btn-light btn-sm" type="submit" name="delivery_status" value="not_delivered" aria-label="<?= e('Mark not delivered: ' . $row['member_username'] . ', ' . $row['reward_title']) ?>">Mark not delivered</button>
                         </form>
                     <?php else: ?>—<?php endif; ?>
                     </td>

@@ -1,5 +1,9 @@
 # Database changes — v1.8.57
 
+This document describes the original two-state release. The current release
+also requires [DATABASE_CHANGES_1.8.58.md](DATABASE_CHANGES_1.8.58.md), which
+adds an In process state while preserving these records.
+
 This release adds superadmin-confirmed reward delivery tracking. Existing
 installations need the earlier income/weekly and v1.8.54 dashboard prerequisites
 as well as [DATABASE_CHANGES_1.8.57.sql](DATABASE_CHANGES_1.8.57.sql). No

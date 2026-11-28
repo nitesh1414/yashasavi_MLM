@@ -144,8 +144,9 @@ require __DIR__ . '/../includes/dash_header.php';
             <?php else: ?>
             <ul class="md-rewards-list">
                 <?php foreach ($reachedRewards as $reward):
-                    $delivery = $reward['delivery_status'];
-                    $deliveryLabel = $delivery === 'delivered' ? 'Delivered' : ($delivery === 'not_delivered' ? 'Not delivered' : 'Status unavailable');
+                    $delivery = in_array($reward['delivery_status'], ['delivered', 'in_process', 'not_delivered'], true)
+                        ? $reward['delivery_status'] : 'unavailable';
+                    $deliveryLabel = reward_delivery_label($delivery);
                 ?>
                 <li class="md-rewards-item is-<?= e(str_replace('_', '-', $delivery)) ?>" data-reward="<?= (int)$reward['id'] ?>" data-delivery-status="<?= e($delivery) ?>">
                     <span class="md-reward-icon"><i class="fas fa-gift" aria-hidden="true"></i></span>

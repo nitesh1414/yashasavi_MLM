@@ -20,7 +20,7 @@ const db = await mysql.createConnection({ host: process.env.DB_HOST || '127.0.0.
   password: process.env.DB_PASS || '', database: dbName });
 const suffix = randomBytes(4).toString('hex');
 const prefix = 'T' + suffix;
-let browser, checks = 0, hiddenTable = false, restoreMember, rewardId;
+let browser, checks = 0, hiddenTable = false, partialEnum = false, restoreMember, rewardId;
 const userIds = [], rewardIds = [];
 function check(ok, message) { if (!ok) throw new Error('FAIL: ' + message); checks++; console.log('PASS: ' + message); }
 async function rows(sql, args = []) { return (await db.query(sql, args))[0]; }
@@ -101,6 +101,28 @@ try {
   await login(ap, '/admin/login.php', 'username', process.env.YASH_TEST_CMS_ADMIN || 'admin', process.env.YASH_TEST_CMS_ADMIN_PASSWORD || 'Admin@123', 'admin/index.php');
   await login(sp, '/superadmin/login.php', 'username', process.env.YASH_TEST_ADMIN || 'superadmin', process.env.YASH_TEST_ADMIN_PASSWORD || 'Super@123', 'superadmin/index.php');
   // The initial superadmin visit can generate a report only in this disposable DB.
+  const savedPlan = await one('SELECT sponsor_percent,car_fund_points,car_fund_amount FROM plan_settings WHERE id=1');
+  const savedTour = await rows("SELECT skey,svalue FROM settings WHERE skey IN ('dashboard_tour_points','dashboard_tour_amount') ORDER BY skey");
+  await sp.goto(base + '/superadmin/plan.php');
+  const planText = await sp.locator('body').innerText();
+  check(!planText.includes('Legacy Car Fund and Tour settings')
+    && await sp.locator('[name=car_fund_points],[name=car_fund_amount],[name=dashboard_tour_points],[name=dashboard_tour_amount]').count() === 0,
+    'MLM Plan Settings no longer displays the legacy Car Fund and Tour controls');
+  const planToken = await sp.locator('input[name=_token]').first().inputValue();
+  const changedSponsor = (Number(savedPlan.sponsor_percent) + 1).toFixed(2);
+  let planResponse = await sc.request.post(base + '/superadmin/plan.php', { form: { _token: planToken, tab: 'main',
+    sponsor_percent: changedSponsor, car_fund_points: '999', car_fund_amount: '12345', dashboard_tour_points: '987', dashboard_tour_amount: '54321'
+  }, maxRedirects: 0 });
+  const afterPlan = await one('SELECT sponsor_percent,car_fund_points,car_fund_amount FROM plan_settings WHERE id=1');
+  check(planResponse.status() === 302 && Number(afterPlan.sponsor_percent) === Number(changedSponsor)
+    && Number(afterPlan.car_fund_points) === Number(savedPlan.car_fund_points)
+    && Number(afterPlan.car_fund_amount) === Number(savedPlan.car_fund_amount)
+    && equal(await rows("SELECT skey,svalue FROM settings WHERE skey IN ('dashboard_tour_points','dashboard_tour_amount') ORDER BY skey"), savedTour),
+    'other plan settings remain editable while forged legacy fields cannot overwrite saved values');
+  planResponse = await sc.request.post(base + '/superadmin/plan.php', { form: { _token: planToken, tab: 'main',
+    sponsor_percent: String(savedPlan.sponsor_percent) }, maxRedirects: 0 });
+  check(planResponse.status() === 302 && Number((await one('SELECT sponsor_percent FROM plan_settings WHERE id=1')).sponsor_percent) === Number(savedPlan.sponsor_percent),
+    'the ordinary plan setting can be restored independently of the hidden legacy values');
   const before = await snapshot();
 
   const allExpected = sorted((await rows('SELECT id FROM users WHERE id<>? AND path LIKE ?', [member.id, member.path + '%'])).map(r => r.id));
@@ -136,8 +158,10 @@ try {
   check(response.status() === 302 && response.headers().location.includes('login.php'), 'anonymous users cannot view reward delivery administration');
   const attack = { action: 'set_delivery', user_id: String(member.id), reward_id: String(rewardId), delivery_status: 'delivered' };
   for (const [context, name] of [[mc, 'member'], [ac, 'CMS admin']]) {
-    response = await context.request.post(base + '/superadmin/reward_deliveries.php', { form: attack, maxRedirects: 0 });
-    check(response.status() === 302 && response.headers().location.includes('login.php'), name + ' cannot update reward delivery status');
+    for (const status of ['delivered', 'in_process', 'not_delivered']) {
+      response = await context.request.post(base + '/superadmin/reward_deliveries.php', { form: { ...attack, delivery_status: status }, maxRedirects: 0 });
+      check(response.status() === 302 && response.headers().location.includes('login.php'), name + ' cannot set reward delivery to ' + status);
+    }
   }
   check(Number((await one('SELECT COUNT(*) AS n FROM reward_delivery_events WHERE reward_id=?', [rewardId])).n) === 0,
     'unauthorized requests created no delivery history');
@@ -158,33 +182,61 @@ try {
   check(!(await one('SELECT id FROM award_rewards WHERE id=?', [unused.id])), 'a reward without history can still be deleted');
   check((await deliveryRow(sp, member.id, rewardId).innerText()).includes('Not delivered')
     && (await deliveryRow(sp, outside.id, rewardId).innerText()).includes('Not delivered'), 'superadmin sees eligible members and unconfirmed rewards');
+  check(!(await sp.locator('body').innerText()).includes('Eligibility uses saved matching points and active reward thresholds.')
+    && !(await sp.locator('body').innerText()).includes('Marking delivery records a confirmation only; it does not credit a wallet or make a payment.'),
+    'the specified eligibility and payment paragraph is removed');
+  const initialActions = deliveryRow(sp, member.id, rewardId);
+  check(await initialActions.locator('button[name=delivery_status]').count() === 3
+    && await initialActions.locator('button[value=not_delivered]').isDisabled()
+    && await initialActions.locator('button[value=delivered]').isEnabled()
+    && await initialActions.locator('button[value=in_process]').isEnabled(),
+    'each eligible reward offers delivered, in process and not delivered actions and identifies the current state');
   check(await sp.locator(`[data-delivery-reward="${future}"], [data-delivery-reward="${inactive}"]`).count() === 0,
     'future and inactive rewards are excluded from the eligible list');
   check(await deliveryRow(sp, member.id, rewardId).locator('img').count() === 0
     && (await deliveryRow(sp, member.id, rewardId).innerText()).includes(title), 'reward names are escaped in the superadmin list');
-  response = await sc.request.post(base + '/superadmin/reward_deliveries.php', { form: { ...attack, _token: 'invalid' }, maxRedirects: 0 });
+  response = await sc.request.post(base + '/superadmin/reward_deliveries.php', { form: { ...attack, delivery_status: 'in_process', _token: 'invalid' }, maxRedirects: 0 });
   check([403, 419].includes(response.status()) && Number((await one('SELECT COUNT(*) AS n FROM reward_delivery_events WHERE reward_id=?', [rewardId])).n) === 0,
-    'invalid CSRF cannot mark delivery');
-  response = await sc.request.post(base + '/superadmin/reward_deliveries.php', { form: { ...attack, reward_id: String(future), _token: csrf }, maxRedirects: 0 });
-  check(response.status() === 302 && !(await one('SELECT user_id FROM reward_delivery_status WHERE user_id=? AND reward_id=?', [member.id, future])),
-    'a forged request cannot deliver an unreached reward');
-  await submitButton(sp, deliveryRow(sp, member.id, rewardId).locator('button'));
-  check((await deliveryRow(sp, member.id, rewardId).innerText()).includes('Delivered')
-    && (await one('SELECT status FROM reward_delivery_status WHERE user_id=? AND reward_id=?', [member.id,rewardId])).status === 'delivered',
-    'superadmin can mark an eligible member’s reward delivered');
+    'invalid CSRF cannot put a reward in process');
+  for (const status of ['delivered','in_process']) {
+    response = await sc.request.post(base + '/superadmin/reward_deliveries.php', { form: { ...attack, delivery_status: status, reward_id: String(future), _token: csrf }, maxRedirects: 0 });
+    check(response.status() === 302 && !(await one('SELECT user_id FROM reward_delivery_status WHERE user_id=? AND reward_id=?', [member.id, future])),
+      'a forged request cannot mark an unreached reward ' + status);
+  }
+  await submitButton(sp, deliveryRow(sp, member.id, rewardId).locator('button[value=in_process]'));
+  check((await deliveryRow(sp, member.id, rewardId).locator('.badge-warning').innerText()) === 'In process'
+    && await deliveryRow(sp, member.id, rewardId).locator('button[value=in_process]').isDisabled()
+    && (await one('SELECT status FROM reward_delivery_status WHERE user_id=? AND reward_id=?', [member.id,rewardId])).status === 'in_process',
+    'superadmin can mark an eligible reward in process and sees its current status');
   await mp.goto(base + '/user/index.php'); await op.reload();
   const card = mp.locator(`[data-reward="${rewardId}"]`), otherCard = op.locator(`[data-reward="${rewardId}"]`);
-  check(await card.getAttribute('data-delivery-status') === 'delivered' && (await card.innerText()).includes('Delivered')
-    && await card.evaluate(el => getComputedStyle(el).backgroundColor) === 'rgb(221, 243, 226)', 'delivered reward appears green with an explicit status');
+  check(await card.getAttribute('data-delivery-status') === 'in_process' && (await card.innerText()).includes('In process')
+    && await card.evaluate(el => getComputedStyle(el).backgroundColor) === 'rgb(255, 243, 214)',
+    'in-process rewards appear amber with an explicit label on the member dashboard');
   check(await otherCard.getAttribute('data-delivery-status') === 'not_delivered' && (await otherCard.innerText()).includes('Not delivered')
     && await otherCard.evaluate(el => getComputedStyle(el).backgroundColor) === 'rgb(251, 228, 226)', 'another member’s same reward remains red and unconfirmed');
+  await sp.goto(base + '/superadmin/reward_deliveries.php?reward=' + rewardId + '&status=in_process');
+  check(await deliveryRow(sp, member.id, rewardId).count() === 1 && await deliveryRow(sp, outside.id, rewardId).count() === 0
+    && await sp.locator('#delivery-status').inputValue() === 'in_process', 'the eligible list filters in-process rewards');
+  await sp.goto(base + '/superadmin/reward_deliveries.php?view=history&status=in_process&q=' + encodeURIComponent(title));
+  check(await sp.locator('[data-delivery-event]').count() === 1
+    && (await sp.locator('[data-delivery-event] .badge').first().innerText()) === 'In process'
+    && await sp.locator('#delivery-status').inputValue() === 'in_process', 'history filters and labels in-process events correctly');
+  await sp.goto(base + '/superadmin/reward_deliveries.php?reward=' + rewardId);
+  await submitButton(sp, deliveryRow(sp, member.id, rewardId).locator('button[value=delivered]'));
+  check((await deliveryRow(sp, member.id, rewardId).innerText()).includes('Delivered')
+    && (await one('SELECT status FROM reward_delivery_status WHERE user_id=? AND reward_id=?', [member.id,rewardId])).status === 'delivered',
+    'superadmin can mark an in-process reward delivered');
+  await mp.reload();
+  check(await card.getAttribute('data-delivery-status') === 'delivered' && (await card.innerText()).includes('Delivered')
+    && await card.evaluate(el => getComputedStyle(el).backgroundColor) === 'rgb(221, 243, 226)', 'delivered reward appears green with an explicit status');
   check(await mp.locator('#rewards-list-title').innerText() === 'Rewards'
     && !(await mp.locator('.md-rewards-panel').innerText()).includes('payment or delivery is not confirmed')
     && (await mp.locator('.md-profile-grid').innerText()).includes('Member ID\n' + memberName)
     && await mp.locator('.member-dashboard > section').first().locator('h1').innerText() === 'Member information',
     'dashboard starts with member information and has the requested Rewards heading and text');
   response = await sc.request.post(base + '/superadmin/reward_deliveries.php', { form: { ...attack, _token: csrf }, maxRedirects: 0 });
-  check(response.status() === 302 && Number((await one('SELECT COUNT(*) AS n FROM reward_delivery_events WHERE reward_id=?', [rewardId])).n) === 1,
+  check(response.status() === 302 && Number((await one('SELECT COUNT(*) AS n FROM reward_delivery_events WHERE reward_id=?', [rewardId])).n) === 2,
     'repeated delivered submissions do not duplicate history');
   await sp.goto(base + '/superadmin/reward_deliveries.php?reward=' + rewardId + '&status=delivered');
   check(await deliveryRow(sp, member.id, rewardId).count() === 1 && await deliveryRow(sp, outside.id, rewardId).count() === 0,
@@ -209,11 +261,24 @@ try {
   await sp.goto(base + '/superadmin/reward_deliveries.php?view=history&q=' + encodeURIComponent(title));
   const historyRow = sp.locator('[data-delivery-event]').first();
   check((await historyRow.innerText()).includes(memberName) && (await historyRow.innerText()).includes('superadmin')
-    && await historyRow.locator('button').count() === 1, 'history retains the member, reward and actor and offers a correction after eligibility changes');
-  await submitButton(sp, historyRow.locator('button'));
+    && await historyRow.locator('button[value=in_process]').count() === 1
+    && await historyRow.locator('button[value=not_delivered]').count() === 1,
+    'history retains the member, reward and actor and offers corrections after eligibility changes');
+  await submitButton(sp, historyRow.locator('button[value=in_process]'));
+  check((await one('SELECT status FROM reward_delivery_status WHERE user_id=? AND reward_id=?', [member.id,rewardId])).status === 'in_process'
+    && (await historyRow.locator('.badge').innerText()) === 'In process'
+    && await historyRow.locator('button[value=not_delivered]').count() === 1,
+    'a delivery can be corrected to in process in history even after eligibility changes');
+  await submitButton(sp, historyRow.locator('button[value=not_delivered]'));
   check((await one('SELECT status FROM reward_delivery_status WHERE user_id=? AND reward_id=?', [member.id,rewardId])).status === 'not_delivered'
-    && Number((await one('SELECT COUNT(*) AS n FROM reward_delivery_events WHERE reward_id=?', [rewardId])).n) === 2,
-    'correction records a second history event without deleting the first');
+    && Number((await one('SELECT COUNT(*) AS n FROM reward_delivery_events WHERE reward_id=?', [rewardId])).n) === 4,
+    'correcting in process to not delivered preserves all earlier history');
+  for (const status of ['delivered','in_process']) {
+    response = await sc.request.post(base + '/superadmin/reward_deliveries.php', { form: { ...attack, delivery_status: status, _token: csrf }, maxRedirects: 0 });
+    check(response.status() === 302 && (await one('SELECT status FROM reward_delivery_status WHERE user_id=? AND reward_id=?', [member.id,rewardId])).status === 'not_delivered'
+      && Number((await one('SELECT COUNT(*) AS n FROM reward_delivery_events WHERE reward_id=?', [rewardId])).n) === 4,
+      'a no-longer-eligible reward cannot be newly marked ' + status);
+  }
   response = await sc.request.post(base + '/superadmin/rewards.php?edit=' + rewardId,
     { form: { ...unchangedIdentity, status: 'active' }, maxRedirects: 0 });
   check(response.status() === 302 && (await one('SELECT status FROM award_rewards WHERE id=?', [rewardId])).status === 'active',
@@ -223,6 +288,29 @@ try {
   check(await card.getAttribute('data-delivery-status') === 'not_delivered'
     && await card.evaluate(el => getComputedStyle(el).backgroundColor) === 'rgb(251, 228, 226)', 'corrected delivery returns to red on the member dashboard');
 
+  const statusColumn = await one("SELECT COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='reward_delivery_status' AND COLUMN_NAME='status'");
+  if (statusColumn?.COLUMN_TYPE.toLowerCase() !== "enum('not_delivered','delivered','in_process')"
+      || Number((await one("SELECT COUNT(*) n FROM reward_delivery_status WHERE status='in_process' OR status='' ")).n) !== 0) {
+    throw new Error('Refusing to narrow a custom status column or one containing in-process or invalid records.');
+  }
+  const beforePartial = JSON.stringify([await rows('SELECT * FROM reward_delivery_status ORDER BY user_id,reward_id'),
+    await rows('SELECT * FROM reward_delivery_events ORDER BY id')]);
+  await db.query("ALTER TABLE reward_delivery_status MODIFY status ENUM('not_delivered','delivered') NOT NULL"); partialEnum = true;
+  await mp.reload();
+  check(await card.getAttribute('data-delivery-status') === 'unavailable' && (await card.innerText()).includes('Status unavailable'),
+    'a partially upgraded enum is displayed as unavailable instead of a false state');
+  await sp.goto(base + '/superadmin/reward_deliveries.php?reward=' + rewardId);
+  check((await sp.locator('.alert-warning').innerText()).includes('1.8.58')
+    && await deliveryRow(sp, member.id, rewardId).locator('button').count() === 0,
+    'a partially upgraded enum disables delivery actions and points to the migration guide');
+  response = await sc.request.post(base + '/superadmin/reward_deliveries.php', { form: { ...attack, delivery_status: 'in_process', _token: csrf }, maxRedirects: 0 });
+  check(response.status() === 302 && Number((await one('SELECT COUNT(*) AS n FROM reward_delivery_events WHERE reward_id=?', [rewardId])).n) === 4,
+    'a forged in-process update fails closed while the enum upgrade is incomplete');
+  await db.query("ALTER TABLE reward_delivery_status MODIFY status ENUM('not_delivered','delivered','in_process') NOT NULL"); partialEnum = false;
+  check(JSON.stringify([await rows('SELECT * FROM reward_delivery_status ORDER BY user_id,reward_id'),
+    await rows('SELECT * FROM reward_delivery_events ORDER BY id')]) === beforePartial,
+    'restoring the partial enum leaves statuses and history unchanged');
+
   await db.query('RENAME TABLE reward_delivery_status TO reward_delivery_status_test_hidden'); hiddenTable = true;
   await mp.reload();
   check(await card.getAttribute('data-delivery-status') === 'unavailable'
@@ -231,7 +319,7 @@ try {
   check((await sp.locator('.alert-warning').innerText()).includes('Delivery status is unavailable')
     && await deliveryRow(sp, member.id, rewardId).locator('button').count() === 0, 'delivery changes are disabled when the schema is incomplete');
   response = await sc.request.post(base + '/superadmin/reward_deliveries.php', { form: { ...attack, _token: csrf }, maxRedirects: 0 });
-  check(response.status() === 302 && Number((await one('SELECT COUNT(*) AS n FROM reward_delivery_events WHERE reward_id=?', [rewardId])).n) === 2,
+  check(response.status() === 302 && Number((await one('SELECT COUNT(*) AS n FROM reward_delivery_events WHERE reward_id=?', [rewardId])).n) === 4,
     'a forged update cannot write while delivery storage is incomplete');
   response = await sc.request.post(base + '/superadmin/rewards.php?edit=' + rewardId,
     { form: { ...unchangedIdentity, reward_title: title + ' altered', status: 'active' }, maxRedirects: 0 });
@@ -243,6 +331,15 @@ try {
   await sp.goto(base + '/superadmin/reward_deliveries.php?reward=' + rewardId + '&status=not_delivered');
   check(await deliveryRow(sp, member.id, rewardId).count() === 1 && await deliveryRow(sp, outside.id, rewardId).count() === 1,
     'the not-delivered filter includes both corrected and never-confirmed rewards');
+  const noJsSuper = await browser.newContext({ javaScriptEnabled: false, viewport: { width: 320, height: 800 }, serviceWorkers: 'block' });
+  await noJsSuper.addCookies(await sc.cookies());
+  const noJsAdminPage = await noJsSuper.newPage();
+  await noJsAdminPage.goto(base + '/superadmin/reward_deliveries.php?reward=' + rewardId);
+  await submitButton(noJsAdminPage, deliveryRow(noJsAdminPage, outside.id, rewardId).locator('button[value=in_process]'));
+  await op.reload();
+  check((await one('SELECT status FROM reward_delivery_status WHERE user_id=? AND reward_id=?', [outside.id,rewardId])).status === 'in_process'
+    && await otherCard.getAttribute('data-delivery-status') === 'in_process',
+    'in-process actions work on a small screen without JavaScript and update only that member');
   response = await sc.request.post(base + '/superadmin/reward_deliveries.php', { form: { ...attack, user_id: String(outside.id), _token: csrf }, maxRedirects: 0 });
   check(response.status() === 302 && (await one('SELECT status FROM reward_delivery_status WHERE user_id=? AND reward_id=?', [outside.id,rewardId])).status === 'delivered',
     'another eligible member has an independent delivery record');
@@ -306,6 +403,7 @@ try {
   console.log('OK: reward and team UI/security (' + checks + ' checks)');
 } finally {
   if (hiddenTable) await db.query('RENAME TABLE reward_delivery_status_test_hidden TO reward_delivery_status').catch(() => {});
+  if (partialEnum) await db.query("ALTER TABLE reward_delivery_status MODIFY status ENUM('not_delivered','delivered','in_process') NOT NULL").catch(() => {});
   if (restoreMember) await db.query('UPDATE users SET reward_points=? WHERE id=?', [restoreMember.points,restoreMember.id]).catch(() => {});
   if (browser) await browser.close().catch(() => {});
   for (const id of rewardIds) {
