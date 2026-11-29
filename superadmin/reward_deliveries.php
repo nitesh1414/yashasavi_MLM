@@ -2,88 +2,112 @@
 /** Eligible matching-point rewards and their superadmin-confirmed deliveries. */
 require_once __DIR__ . '/../includes/init.php';
 require_once __DIR__ . '/../includes/reward_deliveries.php';
+require_once __DIR__ . '/../includes/reward_delivery_table.php';
 $a = require_superadmin();
 
+$scalar = function ($value, $default = '') { return is_scalar($value) ? trim((string)$value) : $default; };
+$boundedText = function ($value, $length) use ($scalar) {
+    $value = $scalar($value);
+    return function_exists('mb_substr') ? mb_substr($value, 0, $length, 'UTF-8') : substr($value, 0, $length);
+};
 $ready = reward_delivery_storage_ready();
-$view = get_str('view') === 'history' ? 'history' : 'eligible';
-$search = get_str('q');
-$rewardFilter = max(0, get_int('reward'));
-$statusFilter = get_str('status', 'all');
+$view = $scalar($_GET['view'] ?? '') === 'history' ? 'history' : 'eligible';
+$search = $boundedText($_GET['q'] ?? '', 200);
+$rewardFilter = max(0, min(4294967295, (int)$scalar($_GET['reward'] ?? 0)));
+$statusFilter = $scalar($_GET['status'] ?? 'all');
 if (!in_array($statusFilter, ['all', 'delivered', 'in_process', 'not_delivered'], true) || !$ready) { $statusFilter = 'all'; }
-$page = max(1, get_int('page', 1));
+$columns = reward_delivery_table_columns($view, $ready);
+$sortKey = reward_delivery_table_sort_key($columns, $scalar($_GET['sort'] ?? ''));
+$direction = strtolower($scalar($_GET['dir'] ?? 'asc')) === 'desc' ? 'desc' : 'asc';
+$page = max(1, min(42949672, (int)$scalar($_GET['page'] ?? 1)));
 $baseParams = ['view' => $view];
 if ($search !== '') { $baseParams['q'] = $search; }
 if ($view === 'eligible' && $rewardFilter) { $baseParams['reward'] = $rewardFilter; }
 if ($statusFilter !== 'all') { $baseParams['status'] = $statusFilter; }
-$urlFor = function ($pageNumber) use ($baseParams) {
+if ($sortKey !== '') { $baseParams['sort'] = $sortKey; $baseParams['dir'] = $direction; }
+$urlFor = function ($pageNumber, $overrides = []) use ($baseParams) {
     $params = $baseParams;
-    if ($pageNumber > 1) { $params['page'] = $pageNumber; }
+    foreach ($overrides as $key => $value) {
+        if ($value === null) { unset($params[$key]); } else { $params[$key] = $value; }
+    }
+    if ($pageNumber > 1) { $params['page'] = $pageNumber; } else { unset($params['page']); }
     return 'reward_deliveries.php?' . http_build_query($params, '', '&', PHP_QUERY_RFC3986);
 };
 
+$tableRequest = false;
 if (is_post()) {
     verify_csrf();
-    if (post_str('action') !== 'set_delivery') {
-        flash('error', 'Unknown reward delivery action.');
-    } else {
+    $action = $scalar($_POST['action'] ?? '');
+    if ($action === 'delivery_table_data') {
+        // POST avoids triggering the superadmin visit-based payout job on every
+        // DataTables redraw. It remains role-protected and CSRF-checked.
+        $tableRequest = true;
+    } elseif ($action === 'set_delivery') {
         try {
-            [$ok, $message] = reward_delivery_set_status((int)post_str('user_id'), (int)post_str('reward_id'),
-                post_str('delivery_status'), (int)$a['id']);
+            [$ok, $message] = reward_delivery_set_status((int)$scalar($_POST['user_id'] ?? 0), (int)$scalar($_POST['reward_id'] ?? 0),
+                $scalar($_POST['delivery_status'] ?? ''), (int)$a['id']);
             flash($ok ? 'success' : 'error', $message);
         } catch (Throwable $ex) {
             error_log('Reward delivery update failed: ' . $ex->getMessage());
             flash('error', 'The reward status could not be saved. No status change was committed.');
         }
+        redirect($urlFor($page));
+    } else {
+        flash('error', 'Unknown reward delivery action.');
+        redirect($urlFor($page));
     }
-    redirect($urlFor($page));
+}
+
+if ($tableRequest) {
+    $draw = max(0, min(2147483647, (int)$scalar($_POST['draw'] ?? 0)));
+    $offset = max(0, min(2147483647, (int)$scalar($_POST['start'] ?? 0)));
+    $length = (int)$scalar($_POST['length'] ?? 50);
+    $length = $length < 1 ? 50 : min(100, $length);
+    $searchRequest = $_POST['search'] ?? [];
+    $globalSearch = is_array($searchRequest) ? $boundedText($searchRequest['value'] ?? '', 160) : '';
+    $orderRequest = $_POST['order'] ?? [];
+    if (is_array($orderRequest) && isset($orderRequest[0]) && is_array($orderRequest[0])) {
+        $index = $scalar($orderRequest[0]['column'] ?? '');
+        if (ctype_digit($index) && isset($columns[(int)$index]) && $columns[(int)$index][2] !== null) {
+            $sortKey = $columns[(int)$index][0];
+            $direction = strtolower($scalar($orderRequest[0]['dir'] ?? 'asc')) === 'desc' ? 'desc' : 'asc';
+        }
+    }
+    header('Content-Type: application/json; charset=utf-8');
+    header('Cache-Control: no-store');
+    try {
+        $result = reward_delivery_table_query($view, $ready, $search, $rewardFilter, $statusFilter,
+            $globalSearch, $sortKey, $direction, $offset, $length);
+        $data = [];
+        foreach ($result['rows'] as $row) { $data[] = reward_delivery_table_render_row($view, $row, $ready, $urlFor($page)); }
+        echo json_encode(['draw' => $draw, 'recordsTotal' => $result['total'], 'recordsFiltered' => $result['filtered'], 'data' => $data],
+            JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+    } catch (Throwable $ex) {
+        error_log('Reward delivery table failed: ' . $ex->getMessage());
+        http_response_code(500);
+        echo json_encode(['draw' => $draw, 'recordsTotal' => 0, 'recordsFiltered' => 0, 'data' => [],
+            'error' => 'The reward delivery table could not be loaded.']);
+    }
+    exit;
 }
 
 $perPage = 50;
-$rows = []; $total = 0; $pages = 1;
-$rewardOptions = [];
-if ($view === 'eligible') {
-    $rewardOptions = q_all("SELECT id, reward_title, points FROM award_rewards WHERE status='active' AND points>0 ORDER BY points,sort_order,id");
-    $from = " FROM award_rewards r JOIN users u ON u.reward_points >= r.points";
-    if ($ready) { $from .= ' LEFT JOIN reward_delivery_status d ON d.reward_id=r.id AND d.user_id=u.id'; }
-    $where = " WHERE r.status='active' AND r.points>0";
-    $params = [];
-    if ($rewardFilter) { $where .= ' AND r.id=?'; $params[] = $rewardFilter; }
-    if ($search !== '') {
-        $where .= ' AND (u.username LIKE ? OR u.full_name LIKE ? OR r.reward_title LIKE ?)';
-        $params[] = '%' . $search . '%'; $params[] = '%' . $search . '%'; $params[] = '%' . $search . '%';
-    }
-    if ($statusFilter === 'delivered') { $where .= " AND d.status='delivered'"; }
-    if ($statusFilter === 'in_process') { $where .= " AND d.status='in_process'"; }
-    if ($statusFilter === 'not_delivered') { $where .= " AND (d.status IS NULL OR d.status='not_delivered')"; }
-    $total = (int)q_val('SELECT COUNT(*)' . $from . $where, $params);
-    $pages = max(1, (int)ceil($total / $perPage));
-    $page = min($page, $pages);
-    $offset = ($page - 1) * $perPage;
-    $fields = 'u.id AS user_id,u.username,u.full_name,u.status AS account_status,u.reward_points,
-               r.id AS reward_id,r.reward_title,r.points,r.reward_type,r.amount';
-    $fields .= $ready ? ",COALESCE(d.status,'not_delivered') AS delivery_status,d.updated_at"
-                      : ",'unavailable' AS delivery_status,NULL AS updated_at";
-    $rows = q_all('SELECT ' . $fields . $from . $where .
-        " ORDER BY u.reward_points DESC,u.id ASC,r.points ASC,r.sort_order ASC,r.id ASC LIMIT $perPage OFFSET $offset", $params);
-} elseif ($ready) {
-    $from = ' FROM reward_delivery_events e LEFT JOIN reward_delivery_status d ON d.last_event_id=e.id';
-    $where = ' WHERE 1=1'; $params = [];
-    if ($search !== '') {
-        $where .= ' AND (e.member_username LIKE ? OR e.member_name LIKE ? OR e.reward_title LIKE ? OR e.admin_username LIKE ?)';
-        for ($i = 0; $i < 4; $i++) { $params[] = '%' . $search . '%'; }
-    }
-    if ($statusFilter !== 'all') { $where .= ' AND e.status=?'; $params[] = $statusFilter; }
-    $total = (int)q_val('SELECT COUNT(*)' . $from . $where, $params);
-    $pages = max(1, (int)ceil($total / $perPage));
-    $page = min($page, $pages);
-    $offset = ($page - 1) * $perPage;
-    $rows = q_all('SELECT e.*,d.last_event_id AS current_event_id' . $from . $where .
-        " ORDER BY e.id DESC LIMIT $perPage OFFSET $offset", $params);
-}
+$result = reward_delivery_table_query($view, $ready, $search, $rewardFilter, $statusFilter, '', $sortKey, $direction,
+    ($page - 1) * $perPage, $perPage, true);
+$rows = $result['rows']; $total = $result['total'];
+$page = intdiv($result['offset'], $perPage) + 1;
+$pages = max(1, (int)ceil($total / $perPage));
+$rewardOptions = $view === 'eligible'
+    ? q_all("SELECT id, reward_title, points FROM award_rewards WHERE status='active' AND points>0 ORDER BY points,sort_order,id") : [];
+$initialOrderColumn = -1;
+foreach ($columns as $i => $column) { if ($column[0] === $sortKey && $sortKey !== '') { $initialOrderColumn = $i; break; } }
+$filterKey = hash('sha256', json_encode([$view, $search, $rewardFilter, $statusFilter, $sortKey, $direction]));
+$emptyMessage = $view === 'history' && !$ready ? 'Delivery history is unavailable.'
+    : ($view === 'history' ? 'No delivery changes found.' : 'No eligible member rewards found.');
 
-$deliveryBadgeTypes = ['delivered' => 'success', 'in_process' => 'warning', 'not_delivered' => 'danger'];
 $activeKey = 'reward-deliveries';
 $pageTitle = 'Reward Deliveries';
+$pageScriptsFiles = [url('assets/js/reward-deliveries.js') . '?v=' . APP_VERSION];
 require __DIR__ . '/_nav.php';
 require __DIR__ . '/../includes/dash_header.php';
 ?>
@@ -103,6 +127,7 @@ require __DIR__ . '/../includes/dash_header.php';
 
     <form method="get" class="filter-form">
         <input type="hidden" name="view" value="<?= e($view) ?>">
+        <?php if ($sortKey !== ''): ?><input type="hidden" name="sort" value="<?= e($sortKey) ?>"><input type="hidden" name="dir" value="<?= e($direction) ?>"><?php endif; ?>
         <div class="form-group"><label for="delivery-search">Search member or reward</label>
             <input class="form-control" id="delivery-search" name="q" value="<?= e($search) ?>" placeholder="Member ID, name or reward"></div>
         <?php if ($view === 'eligible'): ?>
@@ -125,83 +150,44 @@ require __DIR__ . '/../includes/dash_header.php';
         <?php if ($search !== '' || $rewardFilter || $statusFilter !== 'all'): ?><a class="btn btn-light" href="reward_deliveries.php?view=<?= e($view) ?>">Clear</a><?php endif; ?>
     </form>
 
-    <?php if (!$rows): ?>
-        <div class="empty-state"><?= $view === 'history' && !$ready ? 'Delivery history is unavailable.' : ($view === 'history' ? 'No delivery changes found.' : 'No eligible member rewards found.') ?></div>
-    <?php else: ?>
-    <p class="form-hint">Showing <?= number_format(($page - 1) * $perPage + 1) ?>–<?= number_format(min($page * $perPage, $total)) ?> of <?= number_format($total) ?> records.</p>
+    <div class="alert alert-warning" id="reward-table-error" role="alert" hidden></div>
+    <?php if ($rows): ?>
+    <p class="form-hint" data-delivery-fallback>Showing <?= number_format(($page - 1) * $perPage + 1) ?>–<?= number_format(min($page * $perPage, $total)) ?> of <?= number_format($total) ?> records.</p>
+    <?php endif; ?>
     <div class="table-wrap" style="box-shadow:none">
-        <?php if ($view === 'eligible'): ?>
-        <table class="table reward-delivery-table" style="width:100%">
-            <thead><tr><th>Member ID</th><th>Member</th><th>Reward</th><th>Matching points</th><th>Required</th><th>Delivery</th><th>Last updated</th><th>Action</th></tr></thead>
+        <table id="reward-deliveries-<?= e($view) ?>" class="table reward-delivery-table" style="width:100%"
+            data-delivery-table data-source="<?= e($urlFor($page)) ?>" data-token="<?= e(csrf_token()) ?>"
+            data-filter-key="<?= e($filterKey) ?>" data-start="<?= (int)$result['offset'] ?>"
+            data-initial-order-column="<?= (int)$initialOrderColumn ?>" data-initial-order-dir="<?= e($direction) ?>"
+            data-empty-message="<?= e($emptyMessage) ?>">
+            <thead><tr>
+                <?php foreach ($columns as $column):
+                    [$key, $label, $order] = $column;
+                    $nextDirection = $sortKey === $key && $direction === 'asc' ? 'desc' : 'asc';
+                    $sortAria = $sortKey === $key ? ($direction === 'asc' ? 'ascending' : 'descending') : ''; ?>
+                <th scope="col" data-column="<?= e($key) ?>" data-orderable="<?= $order !== null ? 'true' : 'false' ?>"<?= $sortAria !== '' ? ' aria-sort="' . e($sortAria) . '"' : '' ?>>
+                    <?php if ($order !== null): ?><a class="delivery-sort-link" data-delivery-sort href="<?= e($urlFor(1, ['sort' => $key, 'dir' => $nextDirection])) ?>"><?= e($label) ?></a><?php else: ?><?= e($label) ?><?php endif; ?>
+                </th>
+                <?php endforeach; ?>
+            </tr></thead>
             <tbody>
-            <?php foreach ($rows as $row): ?>
-                <tr data-delivery-user="<?= (int)$row['user_id'] ?>" data-delivery-reward="<?= (int)$row['reward_id'] ?>">
-                    <td><a href="user_view.php?id=<?= (int)$row['user_id'] ?>"><?= e($row['username']) ?></a></td>
-                    <td><?= e($row['full_name']) ?><?= $row['account_status'] === 'blocked' ? ' ' . badge('Blocked', 'danger') : '' ?></td>
-                    <td><?= e($row['reward_title']) ?><?php if ($row['reward_type'] === 'cash' && (float)$row['amount'] > 0): ?><br><small>Fund: <?= e(money_txt($row['amount'])) ?></small><?php endif; ?></td>
-                    <td><?= number_format((int)$row['reward_points']) ?> pts</td>
-                    <td><?= number_format((int)$row['points']) ?> pts</td>
-                    <td><?= badge(reward_delivery_label($row['delivery_status']), $deliveryBadgeTypes[$row['delivery_status']] ?? 'secondary') ?></td>
-                    <td><?= e(dmy($row['updated_at'], true)) ?></td>
-                    <td>
-                    <?php if ($ready && isset($deliveryBadgeTypes[$row['delivery_status']])): ?>
-                        <form class="reward-delivery-actions" method="post" action="<?= e($urlFor($page)) ?>" onsubmit="return confirm('Record this delivery status change? This does not make or reverse a payment.')">
-                            <?= csrf_field() ?>
-                            <input type="hidden" name="action" value="set_delivery">
-                            <input type="hidden" name="user_id" value="<?= (int)$row['user_id'] ?>">
-                            <input type="hidden" name="reward_id" value="<?= (int)$row['reward_id'] ?>">
-                            <?php foreach (['delivered' => 'btn-primary', 'in_process' => 'btn-gold', 'not_delivered' => 'btn-light'] as $choice => $style):
-                                $actionLabel = 'Mark ' . strtolower(reward_delivery_label($choice)); ?>
-                            <button class="btn <?= e($style) ?> btn-sm" type="submit" name="delivery_status" value="<?= e($choice) ?>" aria-label="<?= e($actionLabel . ': ' . $row['username'] . ', ' . $row['reward_title']) ?>"<?= $row['delivery_status'] === $choice ? ' disabled title="Current status"' : '' ?>><?= e($actionLabel) ?></button>
-                            <?php endforeach; ?>
-                        </form>
-                    <?php else: ?>—<?php endif; ?>
-                    </td>
+            <?php foreach ($rows as $row): $rendered = reward_delivery_table_render_row($view, $row, $ready, $urlFor($page)); ?>
+                <tr<?php foreach ($rendered['DT_RowAttr'] as $attribute => $value): ?> <?= e($attribute) ?>="<?= e($value) ?>"<?php endforeach; ?>>
+                    <?php foreach ($columns as $column): ?><td><?= $rendered[$column[0]] ?></td><?php endforeach; ?>
                 </tr>
             <?php endforeach; ?>
             </tbody>
         </table>
-        <?php else: ?>
-        <table class="table reward-delivery-table" style="width:100%">
-            <thead><tr><th>Changed at</th><th>Member</th><th>Reward</th><th>Points at change</th><th>Recorded status</th><th>Superadmin</th><th>Correction</th></tr></thead>
-            <tbody>
-            <?php foreach ($rows as $row): ?>
-                <tr data-delivery-event="<?= (int)$row['id'] ?>">
-                    <td><?= e(dmy($row['created_at'], true)) ?></td>
-                    <td><?= e($row['member_username']) ?><br><small><?= e($row['member_name']) ?></small></td>
-                    <td><?= e($row['reward_title']) ?> <small>(<?= number_format((int)$row['required_points']) ?> pts required)</small></td>
-                    <td><?= number_format((int)$row['member_points']) ?> pts</td>
-                    <td><?= badge(reward_delivery_label($row['status']), $deliveryBadgeTypes[$row['status']] ?? 'secondary') ?></td>
-                    <td><?= e($row['admin_name']) ?><br><small><?= e($row['admin_username']) ?></small></td>
-                    <td>
-                    <?php if ($row['current_event_id'] && in_array($row['status'], ['delivered', 'in_process'], true)): ?>
-                        <form class="reward-delivery-actions" method="post" action="<?= e($urlFor($page)) ?>" onsubmit="return confirm('Correct this delivery status? This does not make or reverse a payment.')">
-                            <?= csrf_field() ?>
-                            <input type="hidden" name="action" value="set_delivery">
-                            <input type="hidden" name="user_id" value="<?= (int)$row['user_id'] ?>">
-                            <input type="hidden" name="reward_id" value="<?= (int)$row['reward_id'] ?>">
-                            <?php if ($row['status'] === 'delivered'): ?>
-                            <button class="btn btn-gold btn-sm" type="submit" name="delivery_status" value="in_process" aria-label="<?= e('Mark in process: ' . $row['member_username'] . ', ' . $row['reward_title']) ?>">Mark in process</button>
-                            <?php endif; ?>
-                            <button class="btn btn-light btn-sm" type="submit" name="delivery_status" value="not_delivered" aria-label="<?= e('Mark not delivered: ' . $row['member_username'] . ', ' . $row['reward_title']) ?>">Mark not delivered</button>
-                        </form>
-                    <?php else: ?>—<?php endif; ?>
-                    </td>
-                </tr>
-            <?php endforeach; ?>
-            </tbody>
-        </table>
-        <?php endif; ?>
+        <?php if (!$rows): ?><div class="empty-state" data-delivery-fallback><?= e($emptyMessage) ?></div><?php endif; ?>
     </div>
     <?php if ($pages > 1): ?>
-    <nav class="pagination-nav" aria-label="Reward delivery pages">
+    <nav class="pagination-nav" aria-label="Reward delivery pages" data-delivery-fallback>
         <ul class="pagination">
             <?php if ($page > 1): ?><li class="page-item"><a href="<?= e($urlFor($page - 1)) ?>">Previous</a></li><?php endif; ?>
             <li class="page-item"><span>Page <?= number_format($page) ?> of <?= number_format($pages) ?></span></li>
             <?php if ($page < $pages): ?><li class="page-item"><a href="<?= e($urlFor($page + 1)) ?>">Next</a></li><?php endif; ?>
         </ul>
     </nav>
-    <?php endif; ?>
     <?php endif; ?>
 </div>
 

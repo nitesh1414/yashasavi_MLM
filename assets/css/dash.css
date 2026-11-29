@@ -755,9 +755,24 @@ table.dataTable td.dataTables_empty { text-align: center; padding: 26px; color: 
     .team-page-heading, .reward-page-heading { justify-content: space-between; }
     .team-filter-buttons { display: flex; flex-wrap: wrap; gap: 6px; max-width: 100%; }
     .reward-tabs { margin: 14px 0; }
-    .reward-delivery-table { min-width: 1000px; }
-    .reward-delivery-actions { display: flex; flex-wrap: wrap; gap: 6px; min-width: 210px; max-width: 310px; }
-    .reward-delivery-actions .btn:disabled { opacity: .55; cursor: default; }
+    .reward-delivery-table { min-width: 900px; }
+    .reward-delivery-table tbody tr:nth-child(odd) td { background: #f2f7f3; }
+    .reward-delivery-table tbody tr:nth-child(even) td { background: #fff; }
+    .reward-delivery-table tbody tr:hover td { background: #e9f2e9; }
+    body.dash-body .content-inner .card .reward-delivery-table .delivery-sort-link { color: inherit; text-decoration: none; }
+    body.dash-body .content-inner .card .reward-delivery-table .delivery-sort-link:hover,
+    body.dash-body .content-inner .card .reward-delivery-table .delivery-sort-link:focus-visible { text-decoration: underline; }
+    .reward-delivery-table:not(.dataTable) .delivery-sort-link::after { content: ' ↕'; opacity: .5; font-size: 10px; }
+    .reward-delivery-table:not(.dataTable) th[aria-sort='ascending'] .delivery-sort-link::after { content: ' ▲'; opacity: .85; }
+    .reward-delivery-table:not(.dataTable) th[aria-sort='descending'] .delivery-sort-link::after { content: ' ▼'; opacity: .85; }
+    .reward-delivery-table.dataTable thead th.sorting_disabled { cursor: default; }
+    .reward-delivery-table.dataTable thead th.sorting_disabled::after { content: none; }
+    .reward-delivery-data { position: relative; }
+    .reward-delivery-data .dataTables_processing { position: absolute; z-index: 2; top: 62px; left: 50%; transform: translateX(-50%); padding: 8px 14px; border: 1px solid var(--line); border-radius: 8px; background: #fff; box-shadow: var(--shadow); }
+    .reward-delivery-actions { display: flex; align-items: center; gap: 5px; min-width: 165px; }
+    .reward-delivery-actions .reward-delivery-select { min-width: 115px; width: 130px; padding: 5px 6px; font-size: 12px; }
+    .reward-delivery-actions .btn { flex: 0 0 auto; }
+    [data-delivery-fallback][hidden], #reward-table-error[hidden] { display: none !important; }
     /* IDs and status labels should remain readable; the table scrolls instead
        of breaking a member ID or phone number across lines. */
     .team-list-table td:first-child, .team-list-table td:nth-child(2) small,

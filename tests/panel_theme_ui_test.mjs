@@ -53,6 +53,15 @@ async function login(page, loginPath, loginField, username, password, destinatio
 }
 async function inspectPage(page, route, area, width) {
   const response = await page.goto(base + route, { waitUntil: 'load' });
+  if (route.startsWith('/superadmin/reward_deliveries.php')) {
+    // This listing is server-side: wait for its first redraw before navigating
+    // away or inspecting its search controls.
+    await page.waitForFunction(() => {
+      const table = document.querySelector('[data-delivery-table]');
+      return table && table.classList.contains('dataTable') && table.getAttribute('aria-busy') === 'false';
+    });
+    check(await page.locator('#reward-table-error').isHidden(), `${width}px ${route} loads its server-side DataTable`);
+  }
   const details = await page.evaluate(() => {
     const body = document.body, top = document.querySelector('.topbar'), title = top?.querySelector('.page-title');
     const right = top?.querySelector('.tb-right'), toggle = top?.querySelector('.menu-toggle');
@@ -71,7 +80,7 @@ async function inspectPage(page, route, area, width) {
       titleRight: r(title)?.right, rightLeft: r(right)?.left,
       toggleDisplay: toggle && getComputedStyle(toggle).display, toggleRight: r(toggle)?.right, titleLeft: r(title)?.left,
       viewport: innerWidth, docWidth: document.documentElement.scrollWidth, bodyWidth: body.scrollWidth,
-      tableCount: document.querySelectorAll('table.table-dt').length,
+      tableCount: document.querySelectorAll('table.table-dt, table[data-delivery-table].dataTable').length,
       columnFilters: document.querySelectorAll('.dt-col-filter').length,
       globalSearches: document.querySelectorAll('.dataTables_wrapper .dataTables_filter input').length,
       cardsWithinViewport: [...document.querySelectorAll('.content-inner .card, .content-inner .stat-card, .md-panel, .md-metric')]
@@ -100,7 +109,8 @@ try {
   const launch = process.env.YASH_TEST_CHROMIUM
     ? { executablePath: process.env.YASH_TEST_CHROMIUM, args: ['--no-sandbox'] }
     : { executablePath: await (await import('@sparticuz/chromium')).default.executablePath(),
-        args: (await import('@sparticuz/chromium')).default.args };
+        // Single-process Chromium can share cookies across isolated contexts.
+        args: (await import('@sparticuz/chromium')).default.args.filter(arg => arg !== '--single-process') };
   browser = await playwright.launch({ ...launch, headless: true });
   const contexts = {};
   for (const role of ['member', 'admin', 'superadmin']) contexts[role] = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' });

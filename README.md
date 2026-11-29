@@ -160,13 +160,16 @@ The Rewards section shows active `award_rewards` with a positive threshold at
 or below the member's saved matching points, in threshold order; inactive and
 upcoming rewards are hidden. Superadmin → Reward Deliveries lets an active
 superadmin mark eligible rewards **Delivered**, **In process** or **Not delivered**
-and correct earlier statuses. Members see green, amber or red respectively; a
-neutral status appears if storage is unavailable. Changes are recorded in an
-audit history and **do not** make payments or change wallets. Past deliveries
+and correct earlier statuses. Choose a status in the row's selector and press
+**Save**. Both delivery views can be searched and sorted across all matching
+pages; the filters, sortable links and status forms also work without JavaScript.
+Members see green, amber or red respectively; a neutral status appears if storage
+is unavailable. Changes are recorded in an audit history and **do not** make
+payments or change wallets. Past deliveries
 are not inferred from legacy award credits. See
 [DATABASE_CHANGES_1.8.58.md](DATABASE_CHANGES_1.8.58.md) for the current migration
 and [DATABASE_CHANGES_1.8.57.md](DATABASE_CHANGES_1.8.57.md) for audit, editing
-and deletion safeguards.
+and deletion safeguards. The delivery-table UI adds no new database migration.
 
 In My Team, **All** means the full placement downline, **Left** and **Right**
 mean the respective placement subtrees, and **Direct** means members sponsored
@@ -208,8 +211,9 @@ names, reached/inactive rewards, typography and the empty state.
 across member, admin and superadmin pages at desktop and phone widths; it also
 checks print layouts if the fixture has a weekly statement.
 `tests/rewards_team_ui_test.mjs` covers role/CSRF protection, all three delivery
-states and corrections, retained legacy plan values, audit safeguards, pagination,
-team subtrees, direct sponsorship and mobile/no-JavaScript behavior. It creates
+states and corrections, retained legacy plan values, audit safeguards, server-side
+search and sorting across pages, team subtrees, direct sponsorship and mobile/
+no-JavaScript behavior. It creates
 temporary fixtures and temporarily renames a delivery table and narrows a status
 enum containing no In process values to simulate incomplete migrations. Its documented demo tree must have
 a free root-right position, a member with left/right children and a left grandchild,
