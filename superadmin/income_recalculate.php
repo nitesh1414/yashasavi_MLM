@@ -11,7 +11,7 @@ if (is_post()) {
     $postedHash = post_str('snapshot');
     if (!$saved || (int)$saved['admin_id'] !== (int)$a['id'] || time() - (int)$saved['created'] > 1800
         || !hash_equals((string)$saved['hash'], $postedHash) || post_str('confirm_word') !== 'RECALCULATE'
-        || !isset($_POST['confirm_reviewed'])) {
+        || ($_POST['confirm_reviewed'] ?? null) !== '1') {
         flash('error', 'Review the current preview, tick the confirmation and type RECALCULATE. Previews expire after 30 minutes.');
         redirect('income_recalculate.php');
     }
@@ -67,7 +67,9 @@ require __DIR__ . '/../includes/dash_header.php';
 
 <div class="card">
     <div class="card-title">🔍 Historical income &amp; BV preview <span class="right"><a class="btn btn-light btn-sm" href="plan.php">← Plan settings</a></span></div>
-    <p>Review the projected changes below. <b>Opening this page does not change any data.</b> Applying it is a separate, superadmin-only action.</p>
+    <p>Review the projected changes below. <b>The preview itself does not apply income or BV adjustments.</b>
+       Applying it is a separate, superadmin-only action. A superadmin panel visit may independently generate
+       due weekly payout reports and reserve eligible funds.</p>
     <ul style="font-size:13px;line-height:1.7;padding-left:20px">
         <li>Calculates with each member's <b>saved Self BV</b>, their <b>current</b> placement and sponsor, current plan and current rank settings. Self BV is never overwritten.</li>
         <li>One sponsor income per qualifying referral, every eligible matching pair, and one first-match bonus per immediate placement child; points and rank rewards are recalculated too.</li>
@@ -83,6 +85,19 @@ require __DIR__ . '/../includes/dash_header.php';
 <?php if (!$preview['already_initialized']): ?>
 <div class="alert alert-warning"><b>Initial migration:</b> income processing is paused on this existing database until a superadmin has reviewed and applied this preview. See DATABASE_CHANGES.sql for the deployment procedure.</div>
 <?php endif; ?>
+<section class="card" aria-labelledby="saved-rules-heading">
+    <h2 class="card-title" id="saved-rules-heading">Saved rules used in this preview</h2>
+    <dl class="form-grid3" style="gap:10px 20px">
+        <div><dt class="form-hint">Joining BV</dt><dd><b><?= number_format((float)$preview['plan']['activation_bv'], 2) ?> BV</b></dd></div>
+        <div><dt class="form-hint">Direct sponsor income</dt><dd><b><?= number_format((float)$preview['plan']['sponsor_percent'], 2) ?>% of joining BV</b></dd></div>
+        <div><dt class="form-hint">Matching pair unit</dt><dd><b><?= number_format((float)$preview['plan']['pair_unit_bv'], 2) ?> BV per leg</b></dd></div>
+        <div><dt class="form-hint">Matching income</dt><dd><b><?php if ($preview['plan']['binary_type'] === 'percent'): ?><?= number_format((float)$preview['plan']['binary_value'], 2) ?>% of pair unit (<?= money(income_pair_rate($preview['plan'])) ?> per pair)<?php elseif ($preview['plan']['binary_type'] === 'fixed'): ?><?= money($preview['plan']['binary_value']) ?> per pair<?php else: ?>Invalid income type<?php endif; ?></b></dd></div>
+        <div><dt class="form-hint">Immediate child's first-match bonus</dt><dd><b><?= number_format((float)$preview['plan']['sponsor_matching_percent'], 2) ?>% of first pair income</b></dd></div>
+        <div><dt class="form-hint">Matching requires eligible member</dt><dd><b><?= (int)$preview['plan']['matching_requires_active'] ? 'Yes' : 'No' ?></b></dd></div>
+        <div><dt class="form-hint">Points per pair</dt><dd><b><?= (int)$preview['plan']['points_per_unit'] ?></b></dd></div>
+    </dl>
+    <p class="form-hint" style="margin-top:10px">The current saved <a href="ranks.php">rank thresholds and reward amounts</a> are also used. Changing plan or rank settings after this preview requires a new review.</p>
+</section>
 <div class="stat-grid">
     <div class="stat-card"><div class="st-ico"><i class="fas fa-users" aria-hidden="true"></i></div><div><span>Members reviewed</span><b><?= number_format($s['members']) ?></b></div></div>
     <div class="stat-card gold"><div class="st-ico"><i class="fas fa-search" aria-hidden="true"></i></div><div><span>Self BV / approved order differences</span><b><?= number_format($s['self_bv_discrepancies']) ?></b></div></div>
@@ -134,7 +149,7 @@ require __DIR__ . '/../includes/dash_header.php';
         <?= csrf_field() ?><input type="hidden" name="snapshot" value="<?= e($preview['hash']) ?>">
         <label><input type="checkbox" name="confirm_reviewed" value="1" required> I reviewed the member changes, discrepancies and wallet adjustments and have a verified backup.</label>
         <div class="form-group" style="margin-top:12px;max-width:320px"><label>Type RECALCULATE to confirm</label><input class="form-control" name="confirm_word" autocomplete="off" required></div>
-        <button class="btn btn-primary" type="submit">Apply this reviewed preview</button>
+        <button class="btn btn-primary" type="submit">Apply reviewed Income &amp; BV recalculation</button>
     </form>
 </div>
 <?php endif; ?>

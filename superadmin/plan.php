@@ -60,7 +60,7 @@ if (is_post()) {
                     $sets[] = 'updated_at = ?'; $params[] = now(); $params[] = 1;
                     q("UPDATE plan_settings SET " . implode(', ', $sets) . " WHERE id = ?", $params);
                 });
-                flash('success', 'MLM plan settings saved.');
+                flash('success', 'MLM plan settings saved. Historical income and BV have not been recalculated; use the separate Recalculate Income & BV action after saving.');
             } catch (Throwable $ex) {
                 error_log('Plan update failed: ' . $ex->getMessage());
                 $errors[] = $ex instanceof PDOException ? 'The plan could not be saved; no settings were changed.' : $ex->getMessage();
@@ -90,11 +90,26 @@ require __DIR__ . '/../includes/dash_header.php';
         </span>
     </div>
     <p class="form-hint" style="margin-bottom:16px">
-        Changes apply to <b>future</b> activity. To apply current settings historically, review the
-        separate income and BV preview below. Last updated: <?= dmy($plan['updated_at'], true) ?>.
+        Saving changes affects <b>future</b> activity; historical income and BV are recalculated separately.
+        Last updated: <?= dmy($plan['updated_at'], true) ?>.
     </p>
 
     <?php if ($cur === 'main'): ?>
+    <section class="card" aria-labelledby="recalculate-heading" style="border:1.5px dashed var(--accent)">
+        <h2 class="card-title" id="recalculate-heading"><i class="fas fa-calculator" aria-hidden="true"></i> Recalculate Income &amp; BV</h2>
+        <p style="font-size:13px">
+            Recalculate every member's derived team BV, pairs, points, ranks and eligible income using the
+            <b>saved</b> plan and rank settings, saved Self BV, and current placement and sponsors.
+            <b>Save any changes below first</b>; unsaved form values are not used.
+        </p>
+        <p class="form-hint" style="margin:8px 0 12px">
+            The button opens a member-by-member preview. Changes are applied only after review and confirmation;
+            wallet adjustments may be credits or debits. Saved Self BV and original financial history are retained.
+            A superadmin panel visit may separately generate due weekly payout reports and reserve eligible funds.
+        </p>
+        <a class="btn btn-primary" href="income_recalculate.php"><i class="fas fa-calculator" aria-hidden="true"></i> Recalculate Income &amp; BV</a>
+    </section>
+
     <form method="post">
         <?= csrf_field() ?>
         <input type="hidden" name="tab" value="main">
@@ -180,17 +195,6 @@ require __DIR__ . '/../includes/dash_header.php';
 
         <button class="btn btn-primary" type="submit">💾 Save Plan Settings</button>
     </form>
-
-    <div class="card" style="margin-top:18px;border:1.5px dashed var(--accent)">
-        <div class="card-title">🔄 Historical income &amp; BV reconciliation</div>
-        <p style="font-size:13px;color:var(--ink-soft)">
-            Preview the effect on every member before applying the current plan to their current tree and sponsors.
-            Saved Self BV is preserved; differences from approved-order totals are flagged. Original commissions,
-            wallet transactions, orders, profiles and payout history are retained. Any income differences are
-            recorded as new, auditable wallet and commission adjustments.
-        </p>
-        <a class="btn btn-primary" href="income_recalculate.php">Review recalculation preview</a>
-    </div>
 
     <?php endif; ?>
 </div>

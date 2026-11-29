@@ -65,11 +65,27 @@ The actual thresholds and rates are configurable, and existing installations ret
 their own settings. There is no automatic level income. The legacy `daily_cap` and
 `monthly_cap` fields are **not enforced** by this engine.
 
-Order approval updates BV, commissions and wallets in a transaction. A historical
-reconciliation instead projects current settings and relationships using saved Self BV,
-flags differences from approved-order BV and appends auditable corrections; it does not
-rewrite the original orders, payout records or financial ledgers. Review the safety and
-deployment procedure in [DATABASE_CHANGES.sql](DATABASE_CHANGES.sql) before use.
+Order approval updates BV, commissions and wallets in a transaction. To apply changed
+rules to existing members, an active superadmin can:
+
+1. Save the changes in **MLM Plan Settings** (and any changes to rank settings).
+   Saving alone does not recalculate historical income or BV.
+2. Select **Recalculate Income & BV** on that page. The preview shows the saved rules
+   and projects every member's derived team BV, pairs, points, ranks and eligible
+   sponsor, matching, placement first-match and rank income using their saved Self BV
+   and current relationships. It flags differences from approved-order BV; it does
+   not replace Self BV or replay historical rates and placements.
+3. Review all projections, wallet credits/debits and blockers with the accounting
+   owner and verify a backup. Explicitly confirm the reviewed preview to apply it
+   atomically. If the inputs change after previewing, start a fresh review. The run
+   and per-member adjustments are auditable and exportable; original orders, payout
+   records and financial ledgers are retained.
+
+The preview itself applies no income/BV changes, but authenticated superadmin panel
+visits can separately generate due weekly payout reports and reserve funds (see below).
+The separate control adds no new database migration; existing installations still need
+the earlier income and weekly payout tables. Review the safety and deployment procedure
+in [DATABASE_CHANGES.sql](DATABASE_CHANGES.sql) before use.
 
 ## Requirements
 
@@ -222,11 +238,34 @@ and free fixture positions beneath the latter two branches.
 runs the generic upgrade against a dedicated seeded test site; it refuses to
 narrow a schema containing In process or invalid statuses.
 
-These tests write temporary fixtures and require `YASH_TEST_DB=yash_test_*`,
-`YASH_TEST_ALLOW_WRITES=1`, and a loopback `YASH_TEST_BASE_URL`. The HTTP test
-also needs `YASH_TEST_SITE_ROOT`. Seed the test site with member `YSH100002` (with
-points and an order) and `YSH100004` (zero points), or set the member/password
-environment overrides described in the scripts. Node.js 20+, `mysql2`,
+`tests/income_recalculation_ui_test.mjs` is more destructive: it changes the
+plan and applies financial and BV corrections to the **entire test database**.
+Use a newly seeded, dedicated disposable database and site, not a shared fixture.
+For example (configure the test site to use the same empty database first):
+
+```sh
+YASH_TEST_DB=yash_test_recalc_ui YASH_TEST_ALLOW_RESET=1 php tests/seed_disposable.php
+YASH_TEST_DB=yash_test_recalc_ui YASH_TEST_ALLOW_WRITES=1 \
+  YASH_TEST_BASE_URL=http://127.0.0.1:8080 node tests/income_recalculation_ui_test.mjs
+```
+
+The first command drops and reseeds every application table in that database.
+The second verifies a site/database marker before superadmin login and tests the
+separate action, saved versus unsaved rules, preview, safeguards, actual updates,
+audit, repeat runs and JavaScript-free operation. It leaves its financial fixtures
+and runs in the disposable database; do not reuse it for tests expecting a fresh
+seed. Optional `YASH_TEST_ADMIN`, `YASH_TEST_ADMIN_PASSWORD`,
+`YASH_TEST_CMS_ADMIN`, `YASH_TEST_CMS_ADMIN_PASSWORD`, `YASH_TEST_MEMBER`,
+`YASH_TEST_MEMBER_PASSWORD` and `DB_HOST`/`DB_PORT`/`DB_USER`/`DB_PASS` overrides
+must agree with the test site.
+
+The browser tests require `YASH_TEST_DB=yash_test_*`,
+`YASH_TEST_ALLOW_WRITES=1`, and a loopback `YASH_TEST_BASE_URL`. The dashboard
+admin HTTP and reward-upgrade HTTP tests also need `YASH_TEST_SITE_ROOT`. The
+dashboard/reward suites use a demo site with member `YSH100002` (with points and
+an order) and `YSH100004` (zero points), or the member/password overrides described
+in those scripts; the recalculation test instead needs the fresh seed above.
+Node.js 20+, `mysql2`,
 `playwright-core` and a Chromium executable (via `YASH_TEST_CHROMIUM` or
 `@sparticuz/chromium`) are required for the browser tests. Do not run these tests
 in parallel against the same DB. `tests/reward_delivery_concurrency.mjs` instead

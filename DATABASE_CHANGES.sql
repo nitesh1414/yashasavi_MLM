@@ -45,7 +45,9 @@
 --    Financial transactions enable STRICT_TRANS_TABLES for their connection
 --    so an out-of-range value fails and rolls back rather than being clipped.
 -- 6. For a pre-1.8.50 site requiring its initial baseline, as superadmin open
---    Plan Settings -> Review recalculation preview. This performs no writes.
+--    Plan Settings -> Recalculate Income & BV. The preview itself does not apply
+--    adjustments. An authenticated superadmin panel GET can independently create
+--    due weekly reports and reserve funds on an already-ready site (see below).
 --    An already-ready 1.8.50 site should not repeat the baseline just for this
 --    upgrade. Review EVERY member, especially the Self BV vs
 --    approved-order BV differences, negative adjustments, wallet/ledger
