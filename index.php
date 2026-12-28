@@ -155,7 +155,7 @@ require __DIR__ . '/includes/site_header.php';
             <div class="income-card"><div class="i-ico">🛍️</div><h3>Retail Income</h3><p>30% to 45% margin between DP and MRP.</p></div>
             <div class="income-card"><div class="i-ico">🤝</div><h3>Direct Sponsor Income</h3><p>One sponsor bonus per qualifying personally sponsored member, regardless of placement.</p></div>
             <div class="income-card"><div class="i-ico">🔁</div><h3>Binary Matching Income</h3><p>Income on every eligible left/right BV pair, with carry forward.</p></div>
-            <div class="income-card"><div class="i-ico">⚖️</div><h3>Placement First-Match Bonus</h3><p>One bonus when each immediate placement child earns their first matching pair.</p></div>
+            <div class="income-card"><div class="i-ico">⚖️</div><h3>Direct Sponsor First-Match Bonus</h3><p>One bonus on an immediate placement child's first matching pair, only when you are also their direct sponsor.</p></div>
             <div class="income-card"><div class="i-ico">🏅</div><h3>Cash Rewards</h3><p>15 ranks — from Silver Star to Chairman (₹25 crore).</p></div>
             <div class="income-card"><div class="i-ico">🚗</div><h3>Car Fund</h3><p>₹1,50,000 car fund at 500 points.</p></div>
             <div class="income-card"><div class="i-ico">🏆</div><h3>Award Rewards</h3><p>Dinner set, mixer grinder, cash funds and more.</p></div>

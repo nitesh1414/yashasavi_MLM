@@ -117,7 +117,8 @@ require __DIR__ . '/../includes/dash_header.php';
             assigned to that sponsor. Their <b>position in the tree does not change</b>.
             Existing earnings and pending events remain with the original sponsor; future qualifying referrals use the sponsor at qualification.
             To change past income using the new sponsor, review the separate <a href="income_recalculate.php">historical income preview</a>.
-            First-match bonuses follow placement, not sponsorship.
+            For future first pairs, the first-match bonus requires the immediate placement parent to be the direct sponsor at that time.
+            Recorded first-match decisions stay with the original relationship; older pending decisions without evidence are held for review.
         </p>
         <div class="filter-form" style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap;margin-bottom:14px">
             <div class="form-group" style="margin:0">

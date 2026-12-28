@@ -89,18 +89,18 @@ $sponsorPay = round((float)$plan['activation_bv'] * (float)$plan['sponsor_percen
         </div>
 
         <div class="card">
-            <div class="card-title">3. 💫 Placement Parent First-Match Bonus</div>
+            <div class="card-title">3. 💫 Direct Sponsor First-Match Bonus</div>
             <div class="plan-tree">
                 <div class="pt-node you">
                     <i class="pt-ico fas fa-user" aria-hidden="true"></i>
                     <span class="pt-name">YOU</span>
-                    <span class="pt-sub">Placement parent</span>
+                    <span class="pt-sub">Placement parent and direct sponsor</span>
                 </div>
                 <div class="pt-stem"></div>
                 <div class="pt-node">
                     <i class="pt-ico fas fa-user" aria-hidden="true"></i>
                     <span class="pt-name">Immediate Child</span>
-                    <span class="pt-sub">placed directly under you</span>
+                    <span class="pt-sub">placed directly under and sponsored by you</span>
                 </div>
                 <div class="pt-branch"></div>
                 <div class="pt-kids">
@@ -125,12 +125,14 @@ $sponsorPay = round((float)$plan['activation_bv'] * (float)$plan['sponsor_percen
                 <span class="pt-chip gold">Your <?= e($plan['sponsor_matching_percent']) ?>% first-match bonus: <b><?= money($pairPay * $plan['sponsor_matching_percent'] / 100) ?></b></span>
             </div>
             <div class="plan-box">
-                When an <b>immediate placement child</b> earns their first matching pair,
-                their eligible placement parent receives <b><?= e($plan['sponsor_matching_percent']) ?>%</b> of that first pair,
+                When an <b>immediate placement child you directly sponsor</b> makes their first matching pair,
+                you can receive <b><?= e($plan['sponsor_matching_percent']) ?>%</b> of that pair,
                 currently <b><?= money($pairPay * (float)$plan['sponsor_matching_percent'] / 100) ?></b>.
-                The bonus is paid <b>once per child</b>, regardless of who sponsored that child; later pairs do not trigger this bonus.
+                The child's matching eligibility and your earning eligibility still apply. This bonus is paid <b>once per child</b>;
+                a deeper referral or an immediate child sponsored by someone else does not qualify. The relationship is recorded
+                at the first pair; later changes or later pairs do not automatically change that decision.
                 <table class="kv-table" style="width:100%;margin-top:10px">
-                    <tr><td>Placement first-match bonus earned</td><td><b><?= money($earn['sponsor_matching']) ?></b></td></tr>
+                    <tr><td>First-match bonus earned (including retained legacy credits)</td><td><b><?= money($earn['sponsor_matching']) ?></b></td></tr>
                 </table>
             </div>
         </div>
@@ -207,7 +209,7 @@ $sponsorPay = round((float)$plan['activation_bv'] * (float)$plan['sponsor_percen
                 <tr><td>Joining / eligibility BV</td><td><?= e($plan['activation_bv']) ?> BV self purchase</td></tr>
                 <tr><td>Pair unit</td><td><?= e($plan['pair_unit_bv']) ?> BV on each side</td></tr>
                 <tr><td>Points per matched pair</td><td><?= (int)$plan['points_per_unit'] ?> P</td></tr>
-                <tr><td>Payout commission</td><td>Sponsor income + all eligible matching pairs + placement-child first-match bonuses + rank rewards</td></tr>
+                <tr><td>Payout commission</td><td>Sponsor income + all eligible matching pairs + first-match bonuses (including retained legacy credits) + rank rewards</td></tr>
                 <tr><td>Rank rewards</td><td>credited to your wallet when the rank is achieved — included in payouts</td></tr>
                 <tr><td>Payout minimum</td><td><?= money($plan['payout_min']) ?></td></tr>
                 <tr><td>TDS on payout</td><td><?= e($plan['tds_percent']) ?>%</td></tr>

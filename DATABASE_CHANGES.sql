@@ -1,5 +1,5 @@
 -- ===========================================================================
--- DATABASE CHANGES & DEPLOYMENT NOTES: 1.8.63 WEEKLY STATEMENT HIDING
+-- DATABASE CHANGES & DEPLOYMENT NOTES: 1.8.64 DIRECT-SPONSOR FIRST-MATCH RULE
 -- Includes the 1.8.51 weekly payout and 1.8.50 income-rule foundations.
 -- Single developer handoff for all database changes in this release.
 -- ===========================================================================
@@ -18,7 +18,7 @@
 --    writers. The baseline apply locks entire input ranges and can take a long
 --    time on a large network; allow for database timeouts and capacity.
 -- 3. Select the intended database explicitly, check table engines, and execute
---    the sixteen CREATE statements and the coordination-row INSERT below. They
+--    the seventeen CREATE statements and the coordination-row INSERT below. They
 --    are additive and idempotent; MySQL DDL autocommits. Existing tables with
 --    these names must be checked against the definitions below: IF NOT EXISTS
 --    will not repair an incompatible one.
@@ -67,12 +67,42 @@
 --    Resolve blockers under accounting supervision and refresh the preview;
 --    an insufficient wallet/total earned blocks the ENTIRE run (no debt is
 --    silently created). Obtain the necessary approval before confirming.
--- 7. Confirm only the reviewed, current preview. The app uses a serializable
+-- 7. If an initial baseline or separate reconciliation is approved, confirm
+--    only the reviewed, current preview. The app uses a serializable
 --    transaction, rechecks its input fingerprint, and either applies all
 --    changes and records the approving admin/run or rolls everything back.
 --    Keep the run ID and audit export with the backup. Verify sample member
 --    balances, income, points, payout eligibility and both ledgers before
 --    resuming writers. A stale preview or a DB error applies nothing.
+--
+-- DIRECT-SPONSOR FIRST-MATCH DEPLOYMENT (1.8.64)
+-- - Stop ALL old workers and writers, take and verify a backup, create the
+--   additive income_first_match_evidence InnoDB table below, then deploy all
+--   new code together. A direct 1.8.63 upgrade adds this table only; it does
+--   not modify existing matching events, commissions, wallets or payouts.
+--   CREATE IF NOT EXISTS does not repair a pre-existing incompatible table.
+--   First-match processing and reconciliation fail closed without compatible
+--   transactional evidence storage. Do not mix this code with old writers:
+--   old code ignores eligibility evidence and can pay placement-only bonuses.
+-- - New first pairs freeze the parent, direct sponsor, relationship decision
+--   and amount at the first pair, including when payment is deferred. Only an
+--   immediate parent who is also the direct sponsor can receive the bonus.
+--   Later sponsor, placement or rate changes do not automatically rewrite it.
+-- - Already-paid records are untouched by the upgrade. Old pending first-match
+--   events have no original sponsorship evidence and are held until reviewed;
+--   do not infer their original sponsor from today's member profile. Review the
+--   plan-page count and the separate historical preview with accounting and
+--   external records. The preview is based on CURRENT relationships/rates and
+--   can also change sponsor income, BV, matching, points and ranks if applied.
+--   It replaces first-match state, including observed and pending decisions,
+--   with that projection; before/after values remain in the run audit. Only
+--   explicit reviewed confirmation may append wallet/commission credits or
+--   debits; payout records and original ledgers are retained. This review is
+--   optional for already-ready sites, not an automatic deployment step.
+-- - A rollback to older code would ignore the new decisions and held legacy
+--   events. Pause all writers, examine evidence and financial consequences with
+--   accounting, and prepare a reviewed recovery plan; never simply restart old
+--   code against the changed database. Preserve all existing weekly safeguards.
 --
 -- WEEKLY PAYOUT DEPLOYMENT (1.8.63; builds on 1.8.62, 1.8.61 and 1.8.51)
 -- - Stop cron and ALL old application/integration writers before deployment.
@@ -81,9 +111,10 @@
 --   and new writers. Create all weekly InnoDB tables below, including the four
 --   1.8.61 evidence tables, four 1.8.62 regeneration/archive tables, and the
 --   1.8.63 visibility ledger, even on an already-reconciled DB. A direct 1.8.62
---   upgrade adds only the visibility table and needs no new baseline if already
---   captured. The additive upgrade does not rewrite existing payouts or
---   statements. Check definitions and transactional engines on staging first.
+--   weekly feature adds the visibility table and needs no new baseline if
+--   already captured. The 1.8.64 first-match table is separate. The additive
+--   upgrade does not rewrite existing payouts or statements. Check definitions
+--   and transactional engines on staging first.
 -- - At each Saturday 23:59:59 in APP_TIMEZONE a member must have a dated Self
 --   BV observation proving either at least 3,000 BV or a green ID under the
 --   green threshold known for that cutoff. Manual activation is NOT proof.
@@ -189,13 +220,15 @@
 --   pair of CURRENT pair_unit_bv on both sides pays the CURRENT pair rate;
 --   sponsor income is not a prerequisite. Each matched member's CURRENT
 --   immediate placement parent gets ONE first-match percentage bonus for that
---   child. Points and current rank entitlements are also recalculated.
+--   child only if that parent is also the CURRENT direct sponsor. Points and
+--   current rank entitlements are also recalculated.
 -- - Current blocked/active status is applied to the entire projection. An
 --   active member is earning-eligible if manually activated OR saved Self BV
 --   meets activation_bv. matching_requires_active=0 permits matching without
 --   joining; points, sponsor income and parent bonus still need eligibility.
---   Ineligible events are recorded as pending. Recalculation can therefore
---   reverse historical income for a currently blocked/ineligible member: the
+--   Income deferred by earning eligibility is recorded as pending; a parent
+--   who is not the direct sponsor has no first-match bonus. Recalculation can
+--   therefore reverse historical income for a currently blocked/ineligible member: the
 --   preview exposes every such adjustment before confirmation.
 -- - This is NOT a time-ordered order replay. It cannot reconstruct historic
 --   placements, sponsors, joining dates, past plan rates or daily/monthly
@@ -289,6 +322,20 @@ CREATE TABLE IF NOT EXISTS income_matching_state (
     first_bonus_commission_id INT UNSIGNED NULL,
     first_bonus_status ENUM('none','pending_match','pending_parent','paid') NOT NULL DEFAULT 'none',
     INDEX idx_parent_bonus (first_parent_id, first_bonus_status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 1.8.64: prospectively record the first-pair placement/sponsorship decision.
+-- No existing events are inferred or rewritten by this additive table.
+CREATE TABLE IF NOT EXISTS income_first_match_evidence (
+    user_id INT UNSIGNED NOT NULL PRIMARY KEY,
+    placement_parent_id INT UNSIGNED NULL,
+    sponsor_id INT UNSIGNED NULL,
+    eligible TINYINT(1) NOT NULL,
+    source ENUM('observed','reconciled') NOT NULL,
+    recalc_run_id INT UNSIGNED NULL,
+    recorded_at DATETIME NOT NULL,
+    INDEX idx_evidence_parent (placement_parent_id),
+    INDEX idx_evidence_sponsor (sponsor_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS income_sponsor_events (

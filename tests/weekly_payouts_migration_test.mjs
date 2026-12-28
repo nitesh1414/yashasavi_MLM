@@ -49,7 +49,8 @@ async function runPhpOk(code) {
 async function financialState() {
   return [await rows('SELECT * FROM users ORDER BY id'), await rows('SELECT * FROM plan_settings ORDER BY id'),
     await rows('SELECT * FROM commissions ORDER BY id'), await rows('SELECT * FROM wallet_transactions ORDER BY id'),
-    await rows('SELECT * FROM payouts ORDER BY id'), await rows('SELECT * FROM payout_statements ORDER BY id'),
+    await rows('SELECT * FROM payouts ORDER BY id'), await rows('SELECT * FROM income_matching_state ORDER BY user_id'),
+    await rows('SELECT * FROM payout_statements ORDER BY id'),
     await rows('SELECT * FROM payout_statement_rows ORDER BY id'), await rows('SELECT * FROM bv_logs ORDER BY id'),
     await rows('SELECT * FROM weekly_payout_runs ORDER BY period_end'), await rows('SELECT * FROM weekly_payout_reservations ORDER BY payout_id'),
     await rows('SELECT * FROM settings ORDER BY skey')];
@@ -80,9 +81,15 @@ try {
   // remain, but the evidence and in-place regeneration tables are absent.
   const newTables = ['weekly_payout_reservation_archive','weekly_payout_regeneration_qualifications',
     'weekly_payout_regeneration_rows','weekly_payout_regenerations'];
-  for (const table of ['weekly_payout_statement_hides',...newTables,'weekly_payout_qualifications','weekly_payout_generations','weekly_payout_plan_history','weekly_payout_bv_baselines']) {
+  for (const table of ['income_first_match_evidence','weekly_payout_statement_hides',...newTables,'weekly_payout_qualifications','weekly_payout_generations','weekly_payout_plan_history','weekly_payout_bv_baselines']) {
     await db.query('DROP TABLE `' + table + '`');
   }
+  // A pre-1.8.64 pending bonus has a placement parent but no recorded sponsor.
+  const rootUser = await one('SELECT path,depth FROM users WHERE id=1');
+  const [childResult] = await db.query("INSERT INTO users (username,password,full_name,mobile,sponsor_id,placement_id,leg,path,depth,status,created_at) VALUES ('MIGRATIONCHILD','unused','Migration child','9876543210',1,1,'L','/',?,'active',NOW())", [Number(rootUser.depth) + 1]);
+  const child = Number(childResult.insertId);
+  await db.query('UPDATE users SET path=? WHERE id=?', [rootUser.path + child + '/', child]);
+  await db.query("INSERT INTO income_matching_state (user_id,first_match_seen,first_parent_id,first_bonus_amount,first_bonus_status) VALUES (?,1,1,225,'pending_parent')", [child]);
   const before = await financialState();
   const sql = await readFile(path.join(root,'DATABASE_CHANGES.sql'),'utf8');
   await db.query(sql); // Execute the entire developer handoff, not an extracted subset.
@@ -126,6 +133,20 @@ try {
   await db.query(sql);
   check(equal(await financialState(),before) && +(await value('SELECT COUNT(*) FROM weekly_payout_statement_hides')) === 0,
     'repeating the 1.8.63 handoff is idempotent');
+  // Direct 1.8.63 -> 1.8.64: only the additive first-match evidence table is new.
+  await db.query('DROP TABLE income_first_match_evidence');
+  await db.query(sql);
+  const firstSchema = await one("SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='income_first_match_evidence'");
+  check(firstSchema && firstSchema.ENGINE === 'InnoDB' && +(await value('SELECT COUNT(*) FROM income_first_match_evidence')) === 0
+      && (await one('SELECT first_bonus_status FROM income_matching_state WHERE user_id=?', [child])).first_bonus_status === 'pending_parent'
+      && equal(await financialState(),before),
+    'direct 1.8.63 upgrade creates empty transactional evidence without changing legacy pending or financial records');
+  const compatible = await runPhpOk(`define('YASH_CLI',true); require ${JSON.stringify(root + '/includes/init.php')};
+    income_first_match_storage_ready(); echo 'compatible';`);
+  check(compatible === 'compatible', 'the SQL handoff creates evidence columns accepted by live income processing');
+  await db.query(sql);
+  check(+(await value('SELECT COUNT(*) FROM income_first_match_evidence')) === 0 && equal(await financialState(),before),
+    'repeating the 1.8.64 handoff never fabricates evidence or changes income records');
   const processed = JSON.parse(await runPhpOk(`define('YASH_CLI',true); require ${JSON.stringify(root + '/includes/init.php')};
     $paid=process_weekly_payout_report(${+setup.statement},'paid',1);
     $revision=regenerate_weekly_payout_report(${+setup.statement},1);

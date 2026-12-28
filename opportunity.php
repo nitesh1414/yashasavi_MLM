@@ -10,7 +10,7 @@ $ranks = q_all("SELECT * FROM ranks ORDER BY min_points ASC, id ASC");
 $awards = q_all("SELECT * FROM award_rewards WHERE status='active' ORDER BY points ASC");
 
 $pageTitle = 'Business Opportunity — Marketing Plan';
-$pageDesc = 'The Yashasavi income plan: direct sponsor income, binary matching, placement first-match bonuses, points and rank rewards.';
+$pageDesc = 'The Yashasavi income plan: direct sponsor income, binary matching, direct sponsor first-match bonuses, points and rank rewards.';
 
 require __DIR__ . '/includes/site_header.php';
 ?>
@@ -29,12 +29,12 @@ require __DIR__ . '/includes/site_header.php';
         <div class="sec-head">
             <span class="sec-kicker">Earnings &amp; Recognition</span>
             <h2>Explore the Plan</h2>
-            <p>Eligible sponsor, matching, placement first-match and rank income is credited to your wallet. Other benefits depend on company policy and are not automatic wallet income.</p>
+            <p>Eligible sponsor, matching, direct sponsor first-match and rank income is credited to your wallet. Other benefits depend on company policy and are not automatic wallet income.</p>
         </div>
         <div class="income-grid">
             <div class="income-card"><div class="i-ico">🛍️</div><h3>01 · Retail</h3><p>Distributor price and retail price vary by product. Any retail margin depends on the actual selling price and costs.</p></div>
             <div class="income-card"><div class="i-ico">🤝</div><h3>02 · Direct Sponsor Income</h3><p>Earn <b><?= money((float)$plan['activation_bv'] * (float)$plan['sponsor_percent'] / 100) ?></b> once per personally sponsored member who completes <?= e($plan['activation_bv']) ?> Self BV, regardless of placement and subject to eligibility.</p></div>
-            <div class="income-card"><div class="i-ico">⚖️</div><h3>03 · Placement First-Match Bonus</h3><p>When an immediate placement child earns their first pair, their eligible placement parent receives <b><?= e($plan['sponsor_matching_percent']) ?>%</b> of that pair, once per child, regardless of sponsorship.</p></div>
+            <div class="income-card"><div class="i-ico">⚖️</div><h3>03 · Direct Sponsor First-Match Bonus</h3><p>When your directly sponsored immediate placement child makes their first pair, you can receive <b><?= e($plan['sponsor_matching_percent']) ?>%</b> of that pair once, subject to earning eligibility. Deeper referrals and children sponsored by someone else do not qualify.</p></div>
             <div class="income-card"><div class="i-ico">🔁</div><h3>04 · Binary Matching Bonus</h3><p><b><?= e($plan['pair_unit_bv']) ?> BV on each side</b> = 1 pair → <b><?= money($pairPay) ?></b> per eligible pair, including the first.</p></div>
             <div class="income-card"><div class="i-ico">⭐</div><h3>05 · Points</h3><p><b><?= (int)$plan['points_per_unit'] ?> point(s) per matched pair</b>. Points collect from every eligible matched pair — the more your team grows, the more points you earn.</p></div>
             <div class="income-card"><div class="i-ico">🏅</div><h3>06 · Rank Cash Rewards</h3><p>Eligible rank milestones and their one-time cash rewards are shown in the current rank table below.</p></div>

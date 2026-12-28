@@ -32,7 +32,7 @@ function check(ok, message) { if (!ok) throw new Error('FAIL: ' + message); chec
 async function financialState() {
   return [await rows('SELECT * FROM users ORDER BY id'), await rows('SELECT * FROM commissions ORDER BY id'),
     await rows('SELECT * FROM wallet_transactions ORDER BY id'), await rows('SELECT * FROM payouts ORDER BY id'),
-    await rows('SELECT * FROM payout_statements ORDER BY id'), await rows('SELECT * FROM payout_statement_rows ORDER BY id'),
+    await rows('SELECT * FROM income_matching_state ORDER BY user_id'), await rows('SELECT * FROM payout_statements ORDER BY id'), await rows('SELECT * FROM payout_statement_rows ORDER BY id'),
     await rows('SELECT * FROM weekly_payout_runs ORDER BY period_end'), await rows('SELECT * FROM weekly_payout_reservations ORDER BY payout_id')];
 }
 async function visibilityFinancialState() {
@@ -136,10 +136,12 @@ try {
     VALUES (?,?,600,30,30,540,1,0,?)`,[old,legacySat,old]);
   await db.query(`INSERT INTO payout_statement_rows (statement_id,user_id,username,full_name,mobile,gross,payout_done,payout_id)
     VALUES (?,?,'UPGRADEHELD','Legacy hold','9876543210',600,1,?)`,[heldStatement.insertId,heldMember,heldPayout]);
+  // A pre-upgrade pending first-match event has no sponsor evidence.
+  await db.query("UPDATE income_matching_state SET first_match_seen=1,first_parent_id=1,first_bonus_amount=225,first_bonus_status='pending_parent' WHERE user_id=?", [heldMember]);
   // A missing legacy timestamp must become a prospective observation only.
   await db.query('UPDATE plan_settings SET updated_at=NULL WHERE id=1');
   const beforeUpgrade = await financialState();
-  for (const table of ['weekly_payout_statement_hides','weekly_payout_reservation_archive','weekly_payout_regeneration_qualifications','weekly_payout_regeneration_rows','weekly_payout_regenerations',
+  for (const table of ['income_first_match_evidence','weekly_payout_statement_hides','weekly_payout_reservation_archive','weekly_payout_regeneration_qualifications','weekly_payout_regeneration_rows','weekly_payout_regenerations',
     'weekly_payout_qualifications','weekly_payout_generations','weekly_payout_plan_history','weekly_payout_bv_baselines']) {
     await db.query('DROP TABLE `' + table + '`');
   }
@@ -149,8 +151,11 @@ try {
   check((await sp.locator('body').innerText()).includes('older database schema'), 'upgrade page detects the missing evidence and revision storage');
   await clickAndNavigate(sp, 'Run Upgrade');
   check((await sp.locator('body').innerText()).includes('Upgrade complete!'), 'upgrade creates the missing evidence/history tables and captures a prospective baseline');
-  const tableCount = await value("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND ENGINE='InnoDB' AND TABLE_NAME IN ('weekly_payout_bv_baselines','weekly_payout_plan_history','weekly_payout_generations','weekly_payout_qualifications','weekly_payout_regenerations','weekly_payout_regeneration_rows','weekly_payout_regeneration_qualifications','weekly_payout_reservation_archive','weekly_payout_statement_hides')");
-  check(+tableCount === 9 && equal(await financialState(), beforeUpgrade), 'migration creates the visibility ledger and preserves existing users, statements, payouts and ledgers');
+  const tableCount = await value("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND ENGINE='InnoDB' AND TABLE_NAME IN ('income_first_match_evidence','weekly_payout_bv_baselines','weekly_payout_plan_history','weekly_payout_generations','weekly_payout_qualifications','weekly_payout_regenerations','weekly_payout_regeneration_rows','weekly_payout_regeneration_qualifications','weekly_payout_reservation_archive','weekly_payout_statement_hides')");
+  check(+tableCount === 10 && equal(await financialState(), beforeUpgrade)
+      && +(await value('SELECT COUNT(*) FROM income_first_match_evidence')) === 0
+      && await value('SELECT first_bonus_status FROM income_matching_state WHERE user_id=?', [heldMember]) === 'pending_parent',
+    'migration creates income evidence and the visibility ledger without inferring old sponsors or changing financial records');
   const baseline = await one('SELECT * FROM weekly_payout_bv_baselines WHERE user_id=1');
   check(baseline && +baseline.self_bv === 0 && baseline.observed_at > sat + ' 23:59:59', 'upgrade baseline is timestamped now, not backdated to the earlier cutoff');
   const planBaseline = await one('SELECT * FROM weekly_payout_plan_history');

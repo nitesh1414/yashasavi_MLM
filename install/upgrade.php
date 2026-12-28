@@ -138,7 +138,7 @@ function ug_needs_upgrade($pdo)
     if (!ug_table_exists('award_rewards')) {
         return true;
     }
-    foreach (['income_matching_state', 'income_sponsor_events', 'income_rank_events', 'income_recalc_runs', 'income_recalc_entries',
+    foreach (['income_matching_state', 'income_first_match_evidence', 'income_sponsor_events', 'income_rank_events', 'income_recalc_runs', 'income_recalc_entries',
               'weekly_payout_runs', 'weekly_payout_reservations', 'weekly_payout_bv_baselines',
               'weekly_payout_plan_history', 'weekly_payout_generations', 'weekly_payout_qualifications',
               'weekly_payout_regenerations', 'weekly_payout_regeneration_rows',

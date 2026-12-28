@@ -11,7 +11,7 @@
  * commissions, so the reports always mirror the actual performance:
  *   - incentive income  = sponsor (one per qualifying referral),
  *                         binary (every eligible matching pair),
- *                         sponsor_matching (immediate child's first match)
+ *                         sponsor_matching (first-match bonuses, including retained legacy credits)
  *   - reward income     = rank + award (Cash Reward), car_fund (Car Fund),
  *                         level (Royalty)
  * Period deductions are illustrations using the CURRENT plan percentages,
@@ -37,7 +37,7 @@ function payout_column_map($kind)
     return [
         ['sponsor', 'Direct Sponsor Income', ['sponsor']],
         ['match', 'Matching Bonus', ['binary']],
-        ['direct', 'Placement First-Match', ['sponsor_matching']],
+        ['direct', 'First-Match Bonus', ['sponsor_matching']],
     ];
 }
 

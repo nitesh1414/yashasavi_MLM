@@ -42,6 +42,8 @@ if ($preview && get_str('export') === '1') {
     $csv = [];
     foreach ($preview['rows'] as $row) {
         $b = $row['before']; $n = $row['after'];
+        $oldMatch = $b['matching_state'] ?: []; $oldEvidence = $b['first_match_evidence'] ?: [];
+        $newMatch = $n['matching_state']; $newEvidence = $n['first_match_evidence'] ?: [];
         // Avoid spreadsheet formula injection in legacy member identifiers.
         $name = preg_match('/^[=+\-@]/', $row['username']) ? "'" . $row['username'] : $row['username'];
         $csv[] = [$row['id'], $name, $row['status'], $row['is_active'], $row['sponsor_id'], $row['placement_id'],
@@ -51,14 +53,23 @@ if ($preview && get_str('export') === '1') {
             $b['earnings']['binary'], $n['earnings']['binary'], $row['adjustments']['binary'],
             $b['earnings']['sponsor_matching'], $n['earnings']['sponsor_matching'], $row['adjustments']['sponsor_matching'],
             $b['earnings']['rank'], $n['earnings']['rank'], $row['adjustments']['rank'], $b['wallet'], $n['wallet'],
-            $row['net_adjustment'], $row['ledger_difference'], $b['payout_taken'], $b['payout_reserved'], $row['overpaid']];
+            $row['net_adjustment'], $row['ledger_difference'], $b['payout_taken'], $b['payout_reserved'], $row['overpaid'],
+            $oldMatch['first_bonus_status'] ?? '', $oldMatch['first_parent_id'] ?? '', $oldMatch['first_bonus_amount'] ?? '',
+            $oldEvidence['sponsor_id'] ?? '', $oldEvidence['eligible'] ?? '',
+            $oldEvidence['source'] ?? (!empty($oldMatch['first_match_seen']) ? 'unknown' : 'no recorded match'),
+            $oldEvidence['recalc_run_id'] ?? '', $oldEvidence['recorded_at'] ?? '',
+            $newMatch['first_bonus_status'], $newEvidence['placement_parent_id'] ?? '', $newEvidence['sponsor_id'] ?? '',
+            $newEvidence['eligible'] ?? '', $newMatch['first_bonus_amount']];
     }
     output_csv('income-preview.csv', ['Member ID', 'Username', 'Status', 'Earning active', 'Sponsor ID', 'Placement parent ID',
         'Saved Self BV', 'Approved order BV', 'Self BV difference', 'Old left BV', 'New left BV', 'Old right BV', 'New right BV',
         'Old pairs', 'New pairs', 'Old points', 'New points', 'Old sponsor', 'New sponsor', 'Sponsor adjustment',
         'Old binary', 'New binary', 'Binary adjustment', 'Old child bonus', 'New child bonus', 'Child bonus adjustment',
         'Old rank', 'New rank', 'Rank adjustment', 'Old wallet', 'New wallet', 'Net adjustment', 'Wallet minus ledger',
-        'Payouts taken', 'Weekly reservations', 'Payouts above new income'], $csv);
+        'Payouts taken', 'Weekly reservations', 'Payouts above new income',
+        'Old first-match status', 'Old first-match parent ID', 'Old first-match amount',
+        'Recorded first-match sponsor ID', 'Recorded eligible', 'Evidence source', 'Evidence reconciliation run', 'Evidence recorded at',
+        'Projected first-match status', 'Projected parent ID', 'Projected sponsor ID', 'Projected eligible', 'Projected first-match amount'], $csv);
 }
 $activeKey = 'plan'; $pageTitle = 'Review Historical Income & BV';
 require __DIR__ . '/_nav.php';
@@ -72,10 +83,10 @@ require __DIR__ . '/../includes/dash_header.php';
        due weekly payout reports and reserve eligible funds.</p>
     <ul style="font-size:13px;line-height:1.7;padding-left:20px">
         <li>Calculates with each member's <b>saved Self BV</b>, their <b>current</b> placement and sponsor, current plan and current rank settings. Self BV is never overwritten.</li>
-        <li>One sponsor income per qualifying referral, every eligible matching pair, and one first-match bonus per immediate placement child; points and rank rewards are recalculated too.</li>
+        <li>One sponsor income per qualifying referral, every eligible matching pair, and one first-match bonus only when the immediate placement parent is also the direct sponsor; points and rank rewards are recalculated too.</li>
         <li>Manual activation remains an eligibility override; blocked members do not earn under the current snapshot. Deferred income waits until the recipient becomes eligible.</li>
         <li>Original orders, profiles, placements, sponsors, commissions, wallet entries and payout records are retained. Adjustments are dated when applied, not backdated. Other income types are unchanged.</li>
-        <li>This is a current-state projection, not a chronological replay: it cannot reconstruct prior placements or prior plan rates from saved Self BV. Legacy daily/monthly caps are not enforced by this engine.</li>
+        <li>This is a current-state projection, not a chronological replay: it cannot reconstruct prior sponsors, placements or plan rates from saved Self BV. Older first-match events without evidence do <b>not</b> prove who sponsored the member at the time. Applying this review replaces first-match state, including observed or pending decisions, with today's projection; a recorded event can be reset if no pair is projected. Before/after state is retained in the audit. Wallets may be credited or debited; check external records first. Legacy daily/monthly caps are not enforced.</li>
         <li>Wallet and total-earned amounts cannot be made negative. Shortfalls, invalid trees or other blocking issues stop the <b>entire</b> operation. No partial recalculation is applied.</li>
     </ul>
     <?php if ($error): ?><div class="alert alert-danger"><?= e($error) ?></div><?php endif; ?>
@@ -92,7 +103,7 @@ require __DIR__ . '/../includes/dash_header.php';
         <div><dt class="form-hint">Direct sponsor income</dt><dd><b><?= number_format((float)$preview['plan']['sponsor_percent'], 2) ?>% of joining BV</b></dd></div>
         <div><dt class="form-hint">Matching pair unit</dt><dd><b><?= number_format((float)$preview['plan']['pair_unit_bv'], 2) ?> BV per leg</b></dd></div>
         <div><dt class="form-hint">Matching income</dt><dd><b><?php if ($preview['plan']['binary_type'] === 'percent'): ?><?= number_format((float)$preview['plan']['binary_value'], 2) ?>% of pair unit (<?= money(income_pair_rate($preview['plan'])) ?> per pair)<?php elseif ($preview['plan']['binary_type'] === 'fixed'): ?><?= money($preview['plan']['binary_value']) ?> per pair<?php else: ?>Invalid income type<?php endif; ?></b></dd></div>
-        <div><dt class="form-hint">Immediate child's first-match bonus</dt><dd><b><?= number_format((float)$preview['plan']['sponsor_matching_percent'], 2) ?>% of first pair income</b></dd></div>
+        <div><dt class="form-hint">Personally sponsored immediate child's first-match bonus</dt><dd><b><?= number_format((float)$preview['plan']['sponsor_matching_percent'], 2) ?>% of first pair income</b></dd></div>
         <div><dt class="form-hint">Matching requires eligible member</dt><dd><b><?= (int)$preview['plan']['matching_requires_active'] ? 'Yes' : 'No' ?></b></dd></div>
         <div><dt class="form-hint">Points per pair</dt><dd><b><?= (int)$preview['plan']['points_per_unit'] ?></b></dd></div>
     </dl>
@@ -116,6 +127,40 @@ require __DIR__ . '/../includes/dash_header.php';
         <ul style="margin:8px 0 0 18px"><?php foreach ($preview['errors'] as $problem): ?><li><?= e($problem) ?></li><?php endforeach; ?></ul>
     </div>
     <?php endif; ?>
+</div>
+<div class="card" id="first-match-review">
+    <div class="card-title">First-match relationship review</div>
+    <p><b><?= number_format($s['unverified_first_matches']) ?> older first-match event(s) lack recorded sponsorship evidence;</b>
+       <?= number_format($s['legacy_pending_first_matches']) ?> of these are pending and held for review.
+       Existing paid income is not changed unless a superadmin explicitly applies this entire reconciliation.</p>
+    <p class="form-hint">Recorded parent refers to the old event; recorded sponsor is shown only when evidence exists.
+       Projected parent and sponsor use <b>current</b> relationships, not verified history. Applying this global preview also recalculates
+       sponsor income, matching pairs, BV, points and ranks. Review each wallet adjustment and external records before confirming.</p>
+    <div class="table-wrap"><table class="table table-dt">
+        <thead><tr><th>Matched member</th><th>Recorded event</th><th>Recorded evidence</th><th>Current parent / sponsor</th><th>Projected first-match</th></tr></thead>
+        <tbody>
+        <?php foreach ($preview['rows'] as $r):
+            $old = $r['before']['matching_state']; $oldEvidence = $r['before']['first_match_evidence'];
+            $new = $r['after']['matching_state']; $newEvidence = $r['after']['first_match_evidence'];
+            if ((!$old || !(int)$old['first_match_seen']) && !(int)$new['first_match_seen']) { continue; }
+        ?>
+        <tr>
+            <td><b><?= e($r['username']) ?></b> (#<?= (int)$r['id'] ?>)</td>
+            <td><?= e($old['first_bonus_status'] ?? 'none') ?> · parent <?= !empty($old['first_parent_id']) ? '#' . (int)$old['first_parent_id'] : '—' ?><br>
+                <small>Recorded amount <?= money($old['first_bonus_amount'] ?? 0) ?></small></td>
+            <td><?php if ($oldEvidence): ?><?= e($oldEvidence['source']) ?> · sponsor <?= !empty($oldEvidence['sponsor_id']) ? '#' . (int)$oldEvidence['sponsor_id'] : '—' ?><br>
+                <?= (int)$oldEvidence['eligible'] ? 'Eligible' : 'Not eligible' ?> · <?= e(dmy($oldEvidence['recorded_at'], true)) ?>
+                <?php if (!empty($oldEvidence['recalc_run_id'])): ?> · run #<?= (int)$oldEvidence['recalc_run_id'] ?><?php endif; ?>
+                <?php elseif ($old && (int)$old['first_match_seen']): ?><b>Unknown — no original sponsor evidence</b>
+                <?php else: ?>No prior match recorded<?php endif; ?></td>
+            <td>Parent <?= !empty($r['placement_id']) ? '#' . (int)$r['placement_id'] : '—' ?> /
+                sponsor <?= !empty($r['sponsor_id']) ? '#' . (int)$r['sponsor_id'] : '—' ?></td>
+            <td><?php if ($newEvidence): ?><?= (int)$newEvidence['eligible'] ? 'Eligible' : 'Not eligible' ?> · <?= e($new['first_bonus_status']) ?><br>
+                <small>Calculated amount if eligible: <?= money($new['first_bonus_amount']) ?></small><?php else: ?>No projected pair<?php endif; ?></td>
+        </tr>
+        <?php endforeach; ?>
+        </tbody>
+    </table></div>
 </div>
 <div class="card">
     <div class="card-title">Member-by-member projection <span class="right"><a class="btn btn-light btn-sm" href="income_recalculate.php?export=1">⬇ Download fresh preview CSV</a></span></div>

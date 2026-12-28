@@ -75,6 +75,16 @@ if (is_post()) {
 
 $cur = get_str('tab', 'main');
 $plan = get_plan();
+$legacyFirstMatches = null; $firstMatchStorageError = null;
+try {
+    income_first_match_storage_ready();
+    $legacyFirstMatches = (int)q_val("SELECT COUNT(*) FROM income_matching_state m
+        LEFT JOIN income_first_match_evidence e ON e.user_id=m.user_id
+        WHERE m.first_bonus_status IN ('pending_match','pending_parent') AND e.user_id IS NULL");
+} catch (Throwable $ex) {
+    error_log('First-match storage check failed: ' . $ex->getMessage());
+    $firstMatchStorageError = 'First-match income storage needs the database upgrade before income processing can continue.';
+}
 
 $activeKey = 'plan';
 $pageTitle = 'MLM Plan Settings';
@@ -97,6 +107,9 @@ require __DIR__ . '/../includes/dash_header.php';
     </p>
 
     <?php if ($cur === 'main'): ?>
+    <?php if ($firstMatchStorageError): ?><div class="alert alert-danger"><?= e($firstMatchStorageError) ?> See DATABASE_CHANGES.sql.</div><?php endif; ?>
+    <?php if ($legacyFirstMatches): ?><div class="alert alert-warning"><b><?= number_format($legacyFirstMatches) ?> older pending first-match bonus(es) are held for review.</b>
+        Their sponsor at the first match was not recorded. Check external records and the separate historical preview; no payment or cancellation is automatic.</div><?php endif; ?>
     <section class="card" aria-labelledby="recalculate-heading" style="border:1.5px dashed var(--accent)">
         <h2 class="card-title" id="recalculate-heading"><i class="fas fa-calculator" aria-hidden="true"></i> Recalculate Income &amp; BV</h2>
         <p style="font-size:13px">
@@ -161,12 +174,12 @@ require __DIR__ . '/../includes/dash_header.php';
             </div>
         </div>
 
-        <h4 style="font-size:14px;margin:16px 0 12px">3 · Placement Parent First-Match Bonus (once per immediate child)</h4>
+        <h4 style="font-size:14px;margin:16px 0 12px">3 · Direct Sponsor First-Match Bonus (once per personally sponsored immediate child)</h4>
         <div class="form-grid2">
             <div class="form-group">
-                <label>Bonus — % of an immediate placement child's first matching pair income</label>
+                <label>Bonus — % of a personally sponsored immediate child's first matching pair income</label>
                 <input class="form-control" type="number" step="0.01" name="sponsor_matching_percent" value="<?= e($plan['sponsor_matching_percent']) ?>">
-                <div class="form-hint" style="margin-top:6px">At the defaults, 50% × ₹450 = <b>₹225 once</b> to the matched member's immediate placement parent when that child earns their first pair. The child's sponsor may be someone else.</div>
+                <div class="form-hint" style="margin-top:6px">At the defaults, 50% × ₹450 = <b>₹225 once</b>, only if the immediate placement parent was also the child's direct sponsor at the first pair. Eligibility is frozen then; a deeper referral or a child sponsored by someone else does not qualify.</div>
             </div>
         </div>
 

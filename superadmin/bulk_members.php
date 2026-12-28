@@ -78,7 +78,7 @@ if (is_post()) {
                     throw new RuntimeException('Wipe is blocked until incomplete reward delivery storage is repaired.');
                 }
                 foreach (['orders', 'order_items', 'commissions', 'wallet_transactions', 'payouts', 'payout_statements',
-                          'payout_statement_rows', 'bv_logs', 'points_logs', 'income_sponsor_events', 'income_rank_events',
+                          'payout_statement_rows', 'bv_logs', 'points_logs', 'income_sponsor_events', 'income_first_match_evidence', 'income_rank_events',
                           'income_recalc_runs', 'income_recalc_entries', 'weekly_payout_runs', 'weekly_payout_reservations',
                           'weekly_payout_generations', 'weekly_payout_qualifications', 'weekly_payout_regenerations',
                           'weekly_payout_regeneration_rows', 'weekly_payout_regeneration_qualifications',

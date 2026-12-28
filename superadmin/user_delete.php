@@ -73,6 +73,7 @@ try {
 }
 if (income_rules_ready()) {
     $referenced = (int)q_val("SELECT COUNT(*) FROM income_sponsor_events WHERE member_id = ? OR sponsor_id = ?", [$id, $id])
+        + (int)q_val("SELECT COUNT(*) FROM income_first_match_evidence WHERE user_id = ? OR placement_parent_id = ? OR sponsor_id = ?", [$id, $id, $id])
         + (int)q_val("SELECT COUNT(*) FROM income_matching_state WHERE first_parent_id = ? AND first_bonus_status IN ('pending_match','pending_parent','paid')", [$id])
         + (int)q_val("SELECT COUNT(*) FROM income_matching_state WHERE user_id = ? AND (processed_bv <> 0 OR points_processed_bv <> 0
             OR pending_pairs <> 0 OR pending_bv <> 0 OR pending_amount <> 0 OR pending_points <> 0 OR first_match_seen <> 0
@@ -114,6 +115,7 @@ if (is_post()) {
                 + (int)q_val("SELECT COUNT(*) FROM points_logs WHERE user_id = ?", [$id]);
             if ($ready) {
                 $linked += (int)q_val("SELECT COUNT(*) FROM income_sponsor_events WHERE member_id = ? OR sponsor_id = ?", [$id, $id])
+                    + (int)q_val("SELECT COUNT(*) FROM income_first_match_evidence WHERE user_id = ? OR placement_parent_id = ? OR sponsor_id = ?", [$id, $id, $id])
                     + (int)q_val("SELECT COUNT(*) FROM income_matching_state WHERE first_parent_id = ? AND first_bonus_status IN ('pending_match','pending_parent','paid')", [$id])
                     + (int)q_val("SELECT COUNT(*) FROM income_matching_state WHERE user_id = ? AND (processed_bv <> 0 OR points_processed_bv <> 0
                         OR pending_pairs <> 0 OR pending_bv <> 0 OR pending_amount <> 0 OR pending_points <> 0 OR first_match_seen <> 0
@@ -201,7 +203,7 @@ require __DIR__ . '/../includes/dash_header.php';
                 <tr><td>Total withdrawn</td><td><?= money($u['total_withdrawn']) ?></td></tr>
                 <tr><td>Direct sponsor income</td><td><?= money($earn['sponsor']) ?></td></tr>
                 <tr><td>Matching income</td><td><?= money($earn['binary']) ?></td></tr>
-                <tr><td>Placement Child First-Match Income</td><td><?= money($earn['sponsor_matching']) ?></td></tr>
+                <tr><td>First-Match Income (including legacy credits)</td><td><?= money($earn['sponsor_matching']) ?></td></tr>
                 <tr><td>Rank rewards</td><td><?= money($earn['rank']) ?></td></tr>
                 <tr><td>Orders</td><td><?= number_format((int)$orderSum['n']) ?> (<?= money($orderSum['dp']) ?> DP / <?= number_format((float)$orderSum['bv']) ?> BV)</td></tr>
                 <tr><td>Payout requests</td><td><?= number_format($payouts) ?></td></tr>

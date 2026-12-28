@@ -153,19 +153,77 @@ function income_pay_pending_sponsors($userId)
     }
 }
 
-/** Pay at most once for this child's first match, to the frozen placement
- * parent at the time of that match (not the child's sponsor). */
+/** Evidence must participate in the same transaction as the income event.
+ * Fail closed on a missing or incompatible table, including on upgrades. */
+function income_first_match_storage_ready()
+{
+    static $ready = false;
+    if ($ready) { return; }
+    $table = q_row("SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'income_first_match_evidence'");
+    $columns = [];
+    foreach (q_all("SELECT COLUMN_NAME, DATA_TYPE, COLUMN_TYPE, IS_NULLABLE FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'income_first_match_evidence'") as $column) {
+        $columns[$column['COLUMN_NAME']] = $column;
+    }
+    $compatible = true;
+    foreach (['user_id' => 'NO', 'placement_parent_id' => 'YES', 'sponsor_id' => 'YES', 'recalc_run_id' => 'YES'] as $name => $nullable) {
+        $column = $columns[$name] ?? null;
+        if (!$column || strtolower($column['DATA_TYPE']) !== 'int' || stripos($column['COLUMN_TYPE'], 'unsigned') === false
+            || $column['IS_NULLABLE'] !== $nullable) { $compatible = false; }
+    }
+    foreach (['eligible' => ['tinyint', 'NO'], 'source' => ['enum', 'NO'], 'recorded_at' => ['datetime', 'NO']] as $name => [$type, $nullable]) {
+        $column = $columns[$name] ?? null;
+        if (!$column || strtolower($column['DATA_TYPE']) !== $type || $column['IS_NULLABLE'] !== $nullable) { $compatible = false; }
+    }
+    if (strtolower($columns['source']['COLUMN_TYPE'] ?? '') !== "enum('observed','reconciled')") { $compatible = false; }
+    $primary = q_all("SELECT COLUMN_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE()
+        AND TABLE_NAME = 'income_first_match_evidence' AND INDEX_NAME = 'PRIMARY' ORDER BY SEQ_IN_INDEX");
+    if (!$table || strtoupper((string)$table['ENGINE']) !== 'INNODB' || !$compatible
+        || count($primary) !== 1 || $primary[0]['COLUMN_NAME'] !== 'user_id') {
+        throw new RuntimeException('First-match income storage is missing or incompatible. Apply DATABASE_CHANGES.sql during maintenance.');
+    }
+    $ready = true;
+}
+
+/** An absent decision is a legacy event with unknown sponsorship, not proof
+ * of eligibility. Never infer it from today's mutable sponsor or placement. */
+function income_first_match_evidence(array $state)
+{
+    income_first_match_storage_ready();
+    $memberId = (int)$state['user_id'];
+    $evidence = q_row("SELECT * FROM income_first_match_evidence WHERE user_id = ? FOR UPDATE", [$memberId]);
+    if (!$evidence) { return null; }
+    $parentId = (int)$evidence['placement_parent_id'];
+    $sponsorId = (int)$evidence['sponsor_id'];
+    $eligible = (int)$evidence['eligible'];
+    $expected = $parentId > 0 && $parentId === $sponsorId ? 1 : 0;
+    if ((int)$state['first_match_seen'] !== 1 || $parentId !== (int)$state['first_parent_id']
+        || $parentId === $memberId || $sponsorId === $memberId
+        || !in_array($eligible, [0, 1], true) || $eligible !== $expected
+        || !in_array($evidence['source'], ['observed', 'reconciled'], true)
+        || ($evidence['source'] === 'observed' && $evidence['recalc_run_id'] !== null)
+        || ($evidence['source'] === 'reconciled' && (int)$evidence['recalc_run_id'] <= 0)
+        || (!$eligible && $state['first_bonus_status'] !== 'none')) {
+        throw new RuntimeException('Inconsistent first-match evidence for member ' . $memberId . '; review the income records.');
+    }
+    return $evidence;
+}
+
+/** Pay once, to the immediate parent who was also the direct sponsor when
+ * the first pair occurred. Relationship edits do not rewrite a pending event. */
 function income_pay_first_match_bonus($memberId)
 {
     $event = q_row("SELECT * FROM income_matching_state WHERE user_id = ? FOR UPDATE", [(int)$memberId]);
     if (!$event || $event['first_bonus_status'] !== 'pending_parent') { return; }
+    $evidence = income_first_match_evidence($event);
+    if (!$evidence || (int)$evidence['eligible'] !== 1) { return; }
     $parent = q_row("SELECT * FROM users WHERE id = ? FOR UPDATE", [(int)$event['first_parent_id']]);
     if (!$parent || !income_can_earn($parent, get_plan())) { return; }
     $member = q_row("SELECT username FROM users WHERE id = ?", [(int)$memberId]);
     if (!$member) { throw new RuntimeException('First-match member no longer exists.'); }
     $cid = add_commission($parent['id'], $event['first_bonus_order_id'], 'sponsor_matching',
         $event['first_bonus_amount'], 0, null,
-        'Immediate placement child ' . $member['username'] . ' completed their first matching pair');
+        'Personally sponsored immediate placement child ' . $member['username'] . ' completed their first matching pair');
     q("UPDATE income_matching_state SET first_bonus_status = 'paid', first_bonus_commission_id = ? WHERE user_id = ?", [$cid, $memberId]);
 }
 
@@ -173,6 +231,7 @@ function income_pay_pending_child_bonuses($parentId)
 {
     $parent = q_row("SELECT * FROM users WHERE id = ? FOR UPDATE", [(int)$parentId]);
     if (!$parent || !income_can_earn($parent, get_plan())) { return; }
+    income_first_match_storage_ready();
     foreach (q_all("SELECT user_id FROM income_matching_state WHERE first_parent_id = ? AND first_bonus_status = 'pending_parent' ORDER BY user_id FOR UPDATE", [(int)$parentId]) as $event) {
         income_pay_first_match_bonus((int)$event['user_id']);
     }
@@ -186,6 +245,7 @@ function run_binary_matching($user, $orderId = null)
     $u = q_row("SELECT * FROM users WHERE id = ? FOR UPDATE", [$userId]);
     $state = q_row("SELECT * FROM income_matching_state WHERE user_id = ? FOR UPDATE", [$userId]);
     if (!$u || !$state) { throw new RuntimeException('Income baseline is missing for member ' . $userId . '. Run the superadmin preview.'); }
+    $evidence = income_first_match_evidence($state);
     $plan = get_plan();
     $unit = (float)$plan['pair_unit_bv'];
     $rate = income_pair_rate($plan);
@@ -203,16 +263,30 @@ function run_binary_matching($user, $orderId = null)
     if ($newPairs > 0 && !$firstSeen) {
         $firstSeen = 1;
         $parentId = (int)$u['placement_id'] ?: null;
+        $sponsorId = (int)$u['sponsor_id'] ?: null;
+        if ($parentId === $userId || $sponsorId === $userId) {
+            throw new RuntimeException('A member cannot be their own parent or sponsor.');
+        }
+        $eligible = $parentId !== null && $parentId === $sponsorId;
         $bonus = round($rate * (float)$plan['sponsor_matching_percent'] / 100, 2);
         $bonusOrder = $orderId;
-        $bonusStatus = ($parentId && $bonus > 0) ? 'pending_match' : 'none';
+        $bonusStatus = ($eligible && $bonus > 0) ? 'pending_match' : 'none';
+        // Freeze the decision even when the child or parent cannot yet earn,
+        // and even when the relationship is ineligible or the rate is zero.
+        q("INSERT INTO income_first_match_evidence (user_id, placement_parent_id, sponsor_id, eligible, source, recorded_at)
+           VALUES (?, ?, ?, ?, 'observed', ?)", [$userId, $parentId, $sponsorId, $eligible ? 1 : 0, commission_now()]);
+        $evidence = ['eligible' => $eligible ? 1 : 0];
     }
     if ($newPairs > 0) {
         q("UPDATE users SET matched_pairs = matched_pairs + ? WHERE id = ?", [$newPairs, $userId]);
     }
     $payPairs = income_can_match($u, $plan) && $pendingPairs > 0;
     $payPoints = income_can_earn($u, $plan) && $pendingPoints > 0;
-    if ($payPairs && $bonusStatus === 'pending_match') { $bonusStatus = 'pending_parent'; }
+    // Older pending events have no sponsor-at-match evidence. Leave their
+    // bonus status untouched for an explicitly reviewed reconciliation.
+    if ($payPairs && $bonusStatus === 'pending_match' && $evidence && (int)$evidence['eligible'] === 1) {
+        $bonusStatus = 'pending_parent';
+    }
     q("UPDATE income_matching_state SET processed_bv = ?, points_processed_bv = ?, pending_pairs = ?,
        pending_bv = ?, pending_amount = ?, pending_points = ?, first_match_seen = ?, first_parent_id = ?,
        first_bonus_amount = ?, first_bonus_order_id = ?, first_bonus_status = ? WHERE user_id = ?",

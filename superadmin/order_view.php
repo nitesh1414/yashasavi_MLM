@@ -87,7 +87,7 @@ require __DIR__ . '/../includes/dash_header.php';
                 Payment is authorized. The button below
             <?php endif; ?>
             approves and delivers the order, immediately crediting <b><?= e($o['total_bv']) ?> BV</b>
-            to the network and paying sponsor / binary matching / placement first-match commissions as per the MLM plan.
+            to the network and paying sponsor / binary matching / direct sponsor first-match commissions as per the MLM plan.
         </div>
         <div style="display:flex;gap:10px;flex-wrap:wrap">
             <form method="post" class="inline-form" data-confirm="Authorize payment, approve and deliver this order? Commissions will be credited immediately.">

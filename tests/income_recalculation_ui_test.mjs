@@ -43,6 +43,7 @@ async function coreState() {
 }
 async function allRecalcState() {
   return [await coreState(), await rows('SELECT * FROM income_matching_state ORDER BY user_id'),
+    await rows('SELECT * FROM income_first_match_evidence ORDER BY user_id'),
     await rows('SELECT * FROM income_sponsor_events ORDER BY member_id'),
     await rows('SELECT * FROM income_rank_events ORDER BY user_id,rank_id'),
     await rows('SELECT * FROM income_recalc_runs ORDER BY id'), await rows('SELECT * FROM income_recalc_entries ORDER BY id')];
@@ -161,9 +162,20 @@ try {
   await oldCommission(b, 'binary', 450, 450);
   await db.query('UPDATE users SET wallet_balance=2525,total_earned=2525 WHERE id=?', [a.id]);
   await db.query('UPDATE users SET wallet_balance=450,total_earned=450 WHERE id=?', [b.id]);
+  // A legacy pending first-match event recorded its placement parent but not
+  // the original sponsor. B is currently sponsored by the root, not A.
+  await db.query("INSERT INTO income_matching_state (user_id,first_match_seen,first_parent_id,first_bonus_amount,first_bonus_status) VALUES (?,1,?,225,'pending_parent')", [b.id, a.id]);
 
   await login(ap, '/admin/login.php', 'username', process.env.YASH_TEST_CMS_ADMIN || 'admin', process.env.YASH_TEST_CMS_ADMIN_PASSWORD || 'Admin@123', 'admin/index.php');
   await login(mp, '/login.php', 'login', process.env.YASH_TEST_MEMBER || rootRow.username, process.env.YASH_TEST_MEMBER_PASSWORD || 'User@123', 'user/index.php');
+  await mp.goto(base + '/user/earnings.php');
+  check((await mp.locator('body').innerText()).includes('First-Match Bonus')
+    && (await mp.locator('body').innerText()).includes('retained legacy placement-only credits'),
+    'member earnings label historical first-match totals without claiming all credits met the new rule');
+  await mp.goto(base + '/user/plan.php');
+  check((await mp.locator('body').innerText()).includes('First-match bonus earned (including retained legacy credits)')
+    && (await mp.locator('body').innerText()).includes('immediate placement child you directly sponsor'),
+    'member plan distinguishes the current rule from the historical total');
   for (const [context, role] of [[admin, 'CMS admin'], [member, 'member']]) {
     const get = await context.request.get(base + '/superadmin/income_recalculate.php', { maxRedirects: 0 });
     const post = await context.request.post(base + '/superadmin/income_recalculate.php', { form: { confirm_word: 'RECALCULATE', confirm_reviewed: '1' }, maxRedirects: 0 });
@@ -186,6 +198,8 @@ try {
     check(await link.evaluate(el => !el.closest('form')), width + 'px recalculation action is separate from Save Plan Settings');
   }
   await np.goto(base + '/superadmin/plan.php');
+  check((await np.locator('body').innerText()).includes('1 older pending first-match bonus(es) are held for review'),
+    'plan settings warn about legacy pending first-match events with unknown original sponsorship');
   await Promise.all([np.waitForURL('**/superadmin/income_recalculate.php'), np.getByRole('link', { name: 'Recalculate Income & BV', exact: true }).click()]);
   check(await np.locator('input[name=confirm_reviewed]').count() === 1 && await np.locator('input[name=confirm_word]').count() === 1,
     'the separate action and reviewed confirmation work without JavaScript');
@@ -202,6 +216,19 @@ try {
   check((await sp.locator('body').innerText()).includes('may independently generate')
     && (await sp.locator('body').innerText()).includes('due weekly payout reports'),
     'preview accurately warns about independent automatic weekly payout generation');
+  const firstReview = sp.locator('#first-match-review');
+  const legacyRow = firstReview.locator('tr').filter({ hasText: b.username });
+  check((await firstReview.innerText()).includes('1 older first-match event(s) lack recorded sponsorship evidence')
+    && (await firstReview.innerText()).includes('1 of these are pending and held for review')
+    && (await legacyRow.innerText()).includes('Unknown — no original sponsor evidence')
+    && (await legacyRow.innerText()).includes('Not eligible') && (await legacyRow.innerText()).includes('pending_parent')
+    && (await legacyRow.innerText()).includes('Calculated amount if eligible'),
+    'preview distinguishes unknown historical sponsor from current ineligible relationships');
+  const newlyProjectedRow = firstReview.locator('tr').filter({ hasText: a.username });
+  check((await newlyProjectedRow.innerText()).includes('No prior match recorded')
+    && (await sp.locator('body').innerText()).includes('replaces first-match state, including observed or pending decisions'),
+    'preview distinguishes a newly projected match and warns that applying replaces recorded decisions');
+  check(equal(await allRecalcState(), initialState), 'the legacy relationship review does not rewrite income or pending events');
   const oldPreview = await previewCredentials(sp);
   check(/^[a-f0-9]{64}$/.test(oldPreview.hash), 'preview supplies a snapshot fingerprint');
 
@@ -235,16 +262,20 @@ try {
   const cells = await aRow.locator('td').allInnerTexts();
   check(cells[2].includes('111.00 / 222.00') && cells[2].includes('9,000.00 / 3,000.00')
     && cells[3].includes('2 / 6'), 'preview recomputes team BV, pairs and points from saved Self BV and the new pair unit');
-  check(cells[4].includes('₹720.00') && cells[5].includes('₹600.00') && cells[6].includes('₹75.00')
-    && cells[7].includes('₹100.00') && cells[8].includes('₹1,495.00'),
-    'preview projects sponsor, matching, placement bonus, rank and wallet amounts under the new rules');
+  check(cells[4].includes('₹720.00') && cells[5].includes('₹600.00') && cells[6].includes('₹0.00')
+    && cells[7].includes('₹100.00') && cells[8].includes('₹1,420.00'),
+    'preview excludes first-match bonus for the immediate child with a different direct sponsor');
   check((await sp.locator('tr').filter({ has: sp.locator(`a[href="user_view.php?id=${d.id}"]`) }).innerText()).includes('Difference 1,500.00'),
     'preview flags but does not replace a saved Self BV/order discrepancy');
   check(equal(await allRecalcState(), initialState), 'reviewing the new projection has not applied it');
 
   const csv = await sc.request.get(base + '/superadmin/income_recalculate.php?export=1');
+  const csvText = await csv.text();
+  const csvA = csvText.split('\n').find(line => line.includes(',' + a.username + ',')) || '';
+  const csvB = csvText.split('\n').find(line => line.includes(',' + b.username + ',')) || '';
   check(csv.status() === 200 && (csv.headers()['content-type'] || '').includes('text/csv')
-    && (await csv.text()).includes(a.username), 'a fresh superadmin preview CSV is available');
+    && csvA.includes('no recorded match') && csvB.includes(',unknown,'),
+    'preview CSV distinguishes a newly projected match from an unknown historical sponsor');
   await sp.goto(base + '/superadmin/income_recalculate.php');
   let currentPreview = await previewCredentials(sp);
   const otherToken = await np.locator('input[name=_token]').last().inputValue();
@@ -309,26 +340,38 @@ try {
   const runId = await applyWithUI(sp);
   check(runId > 0 && (await sp.locator('body').innerText()).includes('Reconciliation audit #' + runId),
     'confirmed action applies the reviewed preview and opens its audit');
+  const firstAudit = sp.locator('#first-match-audit tr').filter({ hasText: b.username });
+  check((await firstAudit.innerText()).includes('Unknown — no original sponsor evidence')
+    && (await firstAudit.innerText()).includes('Not eligible') && (await firstAudit.innerText()).includes('reconciled'),
+    'audit exposes the unknown old relationship and the reviewed current decision');
+  check((await sp.locator('#first-match-audit tr').filter({ hasText: a.username }).innerText()).includes('No prior match recorded'),
+    'audit distinguishes a newly projected match from an unverified historical event');
   const aAfter = await one('SELECT self_bv,left_bv,right_bv,matched_pairs,reward_points,rank_id,wallet_balance,total_earned FROM users WHERE id=?', [a.id]);
   const bAfter = await one('SELECT left_bv,right_bv,matched_pairs,reward_points,wallet_balance FROM users WHERE id=?', [b.id]);
   const rootAfter = await one('SELECT left_bv,right_bv,wallet_balance FROM users WHERE id=?', [root.id]);
   check(Number(aAfter.self_bv) === 3000 && Number(aAfter.left_bv) === 9000 && Number(aAfter.right_bv) === 3000
     && Number(aAfter.matched_pairs) === 2 && Number(aAfter.reward_points) === 6 && Number(aAfter.rank_id) === Number(rank.id),
     'apply updates actual BV, pairs, points and rank using the saved new plan');
-  check(Number(aAfter.wallet_balance) === 1495 && Number(aAfter.total_earned) === 1495
+  check(Number(aAfter.wallet_balance) === 1420 && Number(aAfter.total_earned) === 1420
     && Number(bAfter.left_bv) === 3000 && Number(bAfter.right_bv) === 3000
     && Number(bAfter.matched_pairs) === 2 && Number(bAfter.reward_points) === 6 && Number(bAfter.wallet_balance) === 700
     && Number(rootAfter.left_bv) === 15000 && Number(rootAfter.right_bv) === 0 && Number(rootAfter.wallet_balance) === 1155,
     'actual member wallets and placement BV match the projected calculations');
   const earned = Object.fromEntries((await rows("SELECT type,SUM(amount) amount FROM commissions WHERE user_id=? AND status='credited' GROUP BY type", [a.id])).map(x => [x.type, Number(x.amount)]));
-  check(earned.sponsor === 720 && earned.binary === 600 && earned.sponsor_matching === 75 && earned.rank === 100,
+  check(earned.sponsor === 720 && earned.binary === 600 && earned.sponsor_matching === 0 && earned.rank === 100,
     'actual income follows independent sponsorship, every pair, first-child bonus and saved rank reward');
+  const decision = await one('SELECT * FROM income_first_match_evidence WHERE user_id=?', [b.id]);
+  check(decision && decision.source === 'reconciled' && Number(decision.eligible) === 0
+    && Number(decision.placement_parent_id) === a.id && Number(decision.sponsor_id) === root.id
+    && Number(decision.recalc_run_id) === runId
+    && (await one('SELECT first_bonus_status FROM income_matching_state WHERE user_id=?', [b.id])).first_bonus_status === 'none',
+    'explicit review records the current nonqualifying relationship and resolves the held event');
   const run = await one('SELECT * FROM income_recalc_runs WHERE id=?', [runId]);
   const entry = await one('SELECT * FROM income_recalc_entries WHERE run_id=? AND user_id=?', [runId, a.id]);
   const recorded = JSON.parse(run.plan_json), before = JSON.parse(entry.before_json), after = JSON.parse(entry.after_json), adjustment = JSON.parse(entry.adjustment_json);
   check(Number(run.admin_id) === Number(superadmin.id) && Number(recorded.plan.sponsor_percent) === 12
     && Number(recorded.plan.pair_unit_bv) === 1500 && Number(recorded.plan.binary_value) === 20
-    && Number(before.values.left_bv) === 111 && Number(after.left_bv) === 9000 && Number(adjustment.net) === -1030
+    && Number(before.values.left_bv) === 111 && Number(after.left_bv) === 9000 && Number(adjustment.net) === -1105
     && Number(await value('SELECT COUNT(*) FROM income_recalc_entries WHERE run_id=?', [runId])) === 6,
     'audit retains the actor, saved rules and before/after adjustment for every member');
   const bvDeltas = await rows("SELECT kind,bv,balance_after FROM bv_logs WHERE user_id=? AND note=? ORDER BY kind", [a.id, 'Historical reconciliation #' + runId]);
@@ -341,8 +384,13 @@ try {
     && equal(await rows('SELECT * FROM wallet_transactions WHERE id<=? ORDER BY id', [originalWallet.at(-1).id]), originalWallet),
     'apply appends adjustments without rewriting the original financial ledgers');
   const auditCsv = await sc.request.get(base + '/superadmin/income_recalculation_run.php?id=' + runId + '&export=1');
+  const auditCsvText = await auditCsv.text();
+  const auditA = auditCsvText.split('\n').find(line => line.includes(',' + a.username + ',')) || '';
+  const auditB = auditCsvText.split('\n').find(line => line.includes(',' + b.username + ',')) || '';
   check(auditCsv.status() === 200 && (auditCsv.headers()['content-type'] || '').includes('text/csv')
-    && (await auditCsv.text()).includes(a.username), 'the applied run has an exportable member audit');
+    && auditCsvText.includes('Recorded first-match sponsor ID') && auditCsvText.includes('New evidence source')
+    && auditA.includes('no recorded match') && auditB.includes(',unknown,') && auditB.includes(',reconciled,'),
+    'the applied run exports the old and new evidence provenance for each match');
 
   const afterFirst = await coreState();
   response = await sc.request.post(base + '/superadmin/income_recalculate.php', { form: valid, maxRedirects: 0 });
@@ -364,6 +412,42 @@ try {
   check(response.status() === 302 && (response.headers().location || '').includes('/superadmin/login.php')
     && deniedPlan.status() === 302 && Number(await value('SELECT COUNT(*) FROM income_recalc_runs')) === 2
     && equal(await coreState(), afterFirst), 'a previously authenticated but blocked superadmin cannot apply or open plan settings');
+
+  // An otherwise unused former sponsor may still be named by first-match
+  // evidence even after all current relationships have changed.
+  await db.query("UPDATE admins SET status='active' WHERE id=?", [blockedAdminId]); blockedAdminId = null;
+  await login(sp, '/superadmin/login.php', 'username', process.env.YASH_TEST_ADMIN || 'superadmin', process.env.YASH_TEST_ADMIN_PASSWORD || 'Super@123', 'superadmin/index.php');
+  const former = await addMember('FS', root.id, root, 'R');
+  await db.query('UPDATE users SET self_bv=0,is_active=0,activated_at=NULL WHERE id=?', [former.id]);
+  await db.query('INSERT INTO income_matching_state (user_id) VALUES (?)', [former.id]);
+  const priorEvidence = await one('SELECT * FROM income_first_match_evidence WHERE user_id=?', [b.id]);
+  try {
+    await db.query('UPDATE income_first_match_evidence SET sponsor_id=? WHERE user_id=?', [former.id, b.id]);
+    const otherRefs = await one(`SELECT
+      (SELECT COUNT(*) FROM users WHERE sponsor_id=? OR placement_id=?) links,
+      (SELECT COUNT(*) FROM orders WHERE user_id=?) orders_n,
+      (SELECT COUNT(*) FROM commissions WHERE user_id=?) commissions_n,
+      (SELECT COUNT(*) FROM wallet_transactions WHERE user_id=?) wallet_n,
+      (SELECT COUNT(*) FROM income_sponsor_events WHERE member_id=? OR sponsor_id=?) sponsors_n,
+      (SELECT COUNT(*) FROM income_recalc_entries WHERE user_id=?) audits_n`,
+      [former.id, former.id, former.id, former.id, former.id, former.id, former.id, former.id]);
+    const deletionPage = await sp.goto(base + '/superadmin/user_delete.php?id=' + former.id);
+    check(Object.values(otherRefs).every(count => Number(count) === 0) && deletionPage.status() === 200
+      && (await sp.locator('body').innerText()).includes('referenced by an income event or reconciliation audit')
+      && await sp.getByRole('button', { name: /Yes, delete/ }).count() === 0,
+      'first-match evidence alone blocks deleting an otherwise unused former sponsor');
+    await sp.goto(base + '/superadmin/plan.php');
+    const deleteToken = await sp.locator('input[name=_token]').last().inputValue();
+    const deniedDelete = await sc.request.post(base + '/superadmin/user_delete.php',
+      { form: { _token: deleteToken, action: 'delete', id: String(former.id) }, maxRedirects: 0 });
+    check(deniedDelete.status() === 302 && Number(await value('SELECT COUNT(*) FROM users WHERE id=?', [former.id])) === 1
+      && Number(await value('SELECT sponsor_id FROM income_first_match_evidence WHERE user_id=?', [b.id])) === former.id,
+      'a forged deletion cannot orphan the saved first-match evidence');
+  } finally {
+    await db.query('UPDATE income_first_match_evidence SET sponsor_id=? WHERE user_id=?', [priorEvidence.sponsor_id, b.id]);
+    await db.query('DELETE FROM income_matching_state WHERE user_id=?', [former.id]);
+    await db.query('DELETE FROM users WHERE id=?', [former.id]);
+  }
   check(pageErrors.length === 0, 'no browser JavaScript errors: ' + pageErrors.join('; '));
   console.log(`${checks} Income & BV UI checks passed.`);
 } finally {

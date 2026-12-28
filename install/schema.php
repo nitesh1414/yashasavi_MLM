@@ -100,6 +100,20 @@ return [
     INDEX idx_parent_bonus (first_parent_id, first_bonus_status)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
 
+/* First-match eligibility is captured when the first pair is seen. A missing
+ * row on an old event means its original sponsor is unknown, not eligible. */
+"CREATE TABLE IF NOT EXISTS income_first_match_evidence (
+    user_id INT UNSIGNED NOT NULL PRIMARY KEY,
+    placement_parent_id INT UNSIGNED NULL,
+    sponsor_id INT UNSIGNED NULL,
+    eligible TINYINT(1) NOT NULL,
+    source ENUM('observed','reconciled') NOT NULL,
+    recalc_run_id INT UNSIGNED NULL,
+    recorded_at DATETIME NOT NULL,
+    INDEX idx_evidence_parent (placement_parent_id),
+    INDEX idx_evidence_sponsor (sponsor_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+
 "CREATE TABLE IF NOT EXISTS income_sponsor_events (
     member_id INT UNSIGNED NOT NULL PRIMARY KEY,
     sponsor_id INT UNSIGNED NULL,

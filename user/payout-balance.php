@@ -109,8 +109,8 @@ $adminFee = (float)$plan['admin_charge_percent'];
     <div class="card">
         <div class="card-title">🏦 Request a Payout</div>
         <p style="font-size:12.5px;color:var(--ink-soft)">
-            Payable income = <b>Direct Sponsor Income + Matching Pair Income + Placement Child First-Match Bonus + Rank Rewards</b>;
-            rank achievements are credited to your wallet and are payable.
+            Payable income = <b>Direct Sponsor Income + Matching Pair Income + First-Match Bonus + Rank Rewards</b>;
+            first-match totals include retained legacy credits, and rank achievements are credited to your wallet and are payable.
         </p>
         <?php if ($requestable < (float)$plan['payout_min']): ?>
             <div class="alert alert-warning">

@@ -206,7 +206,7 @@ require __DIR__ . '/../includes/dash_header.php';
         not calculated, and earlier unpaid eligible income carries forward once they qualify.
         Qualified members still need an active account, verified KYC, bank details and at least <?= money(get_plan()['payout_min']) ?>;
         eligible funds are <b>reserved, not deducted</b>. Paid deducts the gross once and records payment;
-        <b>it does not send a bank transfer</b>. Sponsor, matching, placement first-match and rank income qualify.
+        <b>it does not send a bank transfer</b>. Sponsor, matching, first-match (including retained legacy credits) and rank income qualify.
         Recorded TDS and admin charges use the rates at generation.
     </p>
     <form method="post" class="filter-form" data-confirm="Generate any due weekly reports? Eligible amounts will be reserved without debiting wallets.">

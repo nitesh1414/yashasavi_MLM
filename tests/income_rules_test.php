@@ -5,7 +5,8 @@
  * Example (PHP 7.4+ with PDO MySQL; create an empty database first):
  *   YASH_TEST_DB=yash_test_income YASH_TEST_ALLOW_RESET=1 php tests/income_rules_test.php tree
  * Repeat with: historical, pending, shortfall, migration, integrity, custom_plan,
- * rank, payouts, moves, offset, payout_timing, schema_guard and registration.
+ * rank, payouts, moves, offset, payout_timing, schema_guard, registration,
+ * first_match, observed_first_match, legacy_first_match and first_match_storage.
  * These tests drop/reseed every application table in that database.
  */
 define('YASH_CLI', true);
@@ -20,8 +21,8 @@ require __DIR__ . '/../includes/income_recalculation.php';
 require __DIR__ . '/../install/seed.php';
 $scenario = defined('INCOME_TEST_SCENARIO') ? INCOME_TEST_SCENARIO : ($argv[1] ?? '');
 if (!in_array($scenario, ['tree', 'historical', 'pending', 'shortfall', 'migration', 'integrity', 'custom_plan', 'rank', 'payouts',
-    'moves', 'offset', 'payout_timing', 'schema_guard', 'registration'], true)) {
-    fwrite(STDERR, "Choose tree, historical, pending, shortfall, migration, integrity, custom_plan, rank, payouts, moves, offset, payout_timing, schema_guard or registration.\n"); exit(1);
+    'moves', 'offset', 'payout_timing', 'schema_guard', 'registration', 'first_match', 'observed_first_match', 'legacy_first_match', 'first_match_storage'], true)) {
+    fwrite(STDERR, "Choose tree, historical, pending, shortfall, migration, integrity, custom_plan, rank, payouts, moves, offset, payout_timing, schema_guard, registration, first_match, observed_first_match, legacy_first_match or first_match_storage.\n"); exit(1);
 }
 seed_database(true);
 $checks = 0;
@@ -113,8 +114,8 @@ if ($scenario === 'tree') {
     test_eq($a['right_bv'], 21000, 'A has seven 3000-BV members on the right');
     test_eq($aEarn['sponsor'], 900, 'A receives 300 each for personally sponsored C, G and O');
     test_eq($aEarn['binary'], 3150, 'A receives 450 for each of seven matched pairs');
-    test_eq($aEarn['sponsor_matching'], 450, 'A receives one 225 first-match bonus from each of B and C');
-    test_eq($aEarn['total'], 4500, 'A total is 4500, excluding unrelated rewards');
+    test_eq($aEarn['sponsor_matching'], 225, 'A receives one first-match bonus for C, whom A directly sponsors');
+    test_eq($aEarn['total'], 4275, 'A total excludes B first-match bonus because A is not B sponsor');
     test_eq(user_earnings_breakdown($m['B'])['sponsor'], 0, 'B earns no sponsor income');
     test_check(user_earnings_breakdown($m['B'])['binary'] > 0, 'B still earns matching without sponsor income');
     foreach (['B','D'] as $name) {
@@ -123,13 +124,18 @@ if ($scenario === 'tree') {
         test_eq($event['amount'], 300, 'X bonus for ' . $name . ' is 300');
     }
     $b = q_row('SELECT * FROM income_matching_state WHERE user_id=?', [$m['B']]);
-    test_eq((int)$b['first_parent_id'], $m['A'], 'B first-match bonus follows placement to A, not sponsor X');
-    test_eq($b['first_bonus_status'], 'paid', 'B first-match bonus paid once');
+    test_eq((int)$b['first_parent_id'], $m['A'], 'B recorded immediate placement parent is A');
+    test_eq($b['first_bonus_status'], 'none', 'B has no first-match bonus because sponsor X differs from parent A');
+    $decision = q_row('SELECT * FROM income_first_match_evidence WHERE user_id=?', [$m['B']]);
+    test_check((int)$decision['eligible'] === 0 && (int)$decision['sponsor_id'] === $m['X']
+        && (int)$decision['placement_parent_id'] === $m['A'], 'ineligible first pair records its actual sponsor and placement');
+    $cDecision = q_row('SELECT * FROM income_first_match_evidence WHERE user_id=?', [$m['C']]);
+    test_check((int)$cDecision['eligible'] === 1 && $cDecision['source'] === 'observed', 'C first pair records the qualifying direct relationship');
     test_check(!approve_order($oids['B'], 1)[0], 'an already approved order cannot run twice');
     test_order($m['H'], 3000); test_order($m['L'], 3000);
     $aEarn = user_earnings_breakdown($m['A']);
     test_eq($aEarn['binary'], 3600, 'an eighth pair pays a further 450');
-    test_eq($aEarn['sponsor_matching'], 450, 'later child matches do not repeat first-match bonuses');
+    test_eq($aEarn['sponsor_matching'], 225, 'later child matches do not repeat first-match bonuses');
     test_eq($aEarn['sponsor'], 900, 'repeat purchases do not repeat sponsor income');
 }
 
@@ -146,16 +152,16 @@ if ($scenario === 'historical') {
     test_eq($p['rows'][$m['O']]['self_bv_difference'], 1500, 'difference for O is visible');
     test_eq($a['after']['earnings']['sponsor'], 900, 'historical sponsor projection uses all three referrals');
     test_eq($a['after']['earnings']['binary'], 3150, 'historical projection pays all seven pairs');
-    test_eq($a['after']['earnings']['sponsor_matching'], 450, 'historical parent bonus projection uses placement');
-    test_eq($a['net_adjustment'], 3225, 'legacy A income is adjusted by the difference');
+    test_eq($a['after']['earnings']['sponsor_matching'], 225, 'historical projection requires immediate placement and direct sponsorship');
+    test_eq($a['net_adjustment'], 3000, 'legacy A income is adjusted by the reviewed difference');
     $result = income_apply_reconciliation($p['hash'], 1);
     test_eq(test_digest('SELECT id,username,password,full_name,email,mobile,sponsor_id,placement_id,leg,path,depth,status,is_active,activated_at,self_bv,kyc_status FROM users ORDER BY id'), $profiles, 'profiles, placements, sponsors, activation and Self BV remain unchanged');
     test_eq(test_digest('SELECT * FROM orders ORDER BY id'), $orders, 'all order rows remain unchanged');
     test_eq(test_digest('SELECT * FROM payouts ORDER BY id'), $payouts, 'payout history remains unchanged');
     test_eq(test_digest('SELECT * FROM commissions WHERE id<=3 ORDER BY id'), $originalCommissions, 'original commission rows remain unchanged');
     test_eq(test_digest('SELECT * FROM wallet_transactions WHERE id<=4 ORDER BY id'), $originalWallet, 'original wallet history remains unchanged');
-    test_eq(user_earnings_breakdown($m['A'])['total'], 4500, 'A historical earnings total reconciles to 4500');
-    test_eq(q_val('SELECT wallet_balance FROM users WHERE id=?', [$m['A']]), 4000, 'A wallet receives only the 3225 adjustment after old payout');
+    test_eq(user_earnings_breakdown($m['A'])['total'], 4275, 'A historical earnings total reconciles to 4275');
+    test_eq(q_val('SELECT wallet_balance FROM users WHERE id=?', [$m['A']]), 3775, 'A wallet receives only the reviewed adjustment after old payout');
     test_eq(q_val('SELECT COUNT(*) FROM income_recalc_entries WHERE run_id=?', [$result['run_id']]), count($m), 'audit records a before and after entry for every member');
     $commissionCount = (int)q_val('SELECT COUNT(*) FROM commissions'); $walletCount = (int)q_val('SELECT COUNT(*) FROM wallet_transactions');
     $again = income_preview_reconciliation(); income_apply_reconciliation($again['hash'], 1);
@@ -165,7 +171,7 @@ if ($scenario === 'historical') {
     $earn = user_earnings_breakdown($m['A']);
     test_eq($earn['binary'], 3600, 'future orders earn only the next new pair after reconciliation');
     test_eq($earn['sponsor'], 900, 'future purchases do not repay historical sponsor events');
-    test_eq($earn['sponsor_matching'], 450, 'future matching does not repeat historical first-child bonuses');
+    test_eq($earn['sponsor_matching'], 225, 'future matching does not repeat historical first-child bonuses');
     $stale = income_preview_reconciliation();
     db_tx(function () use ($m) { credit_wallet($m['A'], 10, 'admin', null, 'Test concurrent change'); });
     $runs = (int)q_val('SELECT COUNT(*) FROM income_recalc_runs');
@@ -464,9 +470,8 @@ if ($scenario === 'offset') {
     // Legacy total equals the new total, but two categories need opposite adjustments.
     add_commission($a, null, 'sponsor', 500, 0, null, 'Legacy category allocation');
     add_commission($a, null, 'binary', 2500, 0, null, 'Legacy category allocation');
-    add_commission($a, null, 'sponsor_matching', 225, 0, null, 'Legacy category allocation');
     q("UPDATE commissions SET created_at=DATE_SUB(NOW(), INTERVAL 21 DAY) WHERE user_id=?", [$a]);
-    db_tx(function () use ($a) { debit_wallet($a, 4000, 'admin', null, 'Test spent balance'); });
+    db_tx(function () use ($a) { debit_wallet($a, 3775, 'admin', null, 'Test spent balance'); });
     $payouts = test_digest('SELECT * FROM payouts ORDER BY id');
     $p = income_preview_reconciliation();
     test_eq($p['rows'][$a]['adjustments']['sponsor'], -200, 'preview displays the negative sponsor category correction');
@@ -486,7 +491,7 @@ if ($scenario === 'offset') {
     test_eq($transactions[0]['created_at'], $runTime, 'adjustment and audit timestamps are identical');
     test_eq(q_val("SELECT COUNT(*) FROM commissions WHERE user_id=? AND note LIKE ? AND created_at<>?", [$a, 'Historical income reconciliation #' . $runId . '%', $runTime]), 0, 'all category corrections share the audit run timestamp');
     $cut = date('Y-m-d', strtotime('last saturday')) . ' 23:59:59';
-    test_eq(payout_eligible_amount($a, $cut), 4000, 'a net-zero post-cutoff correction does not withhold closed-week entitlement');
+    test_eq(payout_eligible_amount($a, $cut), 3775, 'a net-zero post-cutoff correction does not withhold closed-week entitlement');
 }
 
 if ($scenario === 'payout_timing') {
@@ -536,6 +541,273 @@ if ($scenario === 'schema_guard') {
     test_check(strpos(implode(' ', $p['errors']), 'coordination row') !== false, 'missing permanent mutex blocks the preview');
     try { income_apply_reconciliation($p['hash'], 1); test_check(false, 'missing mutex must not apply'); }
     catch (RuntimeException $ex) { test_check(strpos($ex->getMessage(), 'coordination') !== false, 'missing mutex rejects application before any writes'); }
+}
+
+if ($scenario === 'first_match') {
+    $a = test_member('A', 1, 1, 'L');
+    $b = test_member('B', $a, $a, 'L');
+    $c = test_member('C', 1, $a, 'R');
+    $d = test_member('D', 1, $b, 'L'); $e = test_member('E', 1, $b, 'R');
+    $f = test_member('F', 1, $c, 'L'); $g = test_member('G', 1, $c, 'R');
+    foreach ([$a, $b, $c, $d, $e] as $id) { test_order($id, 3000); }
+    test_eq(user_earnings_breakdown($a)['sponsor_matching'], 225, 'a directly sponsored immediate child pays 50 percent once');
+    $rootBonus = user_earnings_breakdown(1)['sponsor_matching'];
+    test_order($f, 3000); test_order($g, 3000);
+    test_eq(user_earnings_breakdown($a)['sponsor_matching'], 225, 'immediate parent receives nothing from a child sponsored by another member');
+    test_eq(user_earnings_breakdown(1)['sponsor_matching'], $rootBonus, 'the other sponsor cannot claim a child placed deeper in the tree');
+    $cEvidence = q_row('SELECT * FROM income_first_match_evidence WHERE user_id=?', [$c]);
+    test_check((int)$cEvidence['eligible'] === 0 && (int)$cEvidence['placement_parent_id'] === $a
+        && (int)$cEvidence['sponsor_id'] === 1, 'the ineligible relationship is recorded at the first pair');
+    db_tx(function () use ($c, $a) { income_rules_ready(true); q('UPDATE users SET sponsor_id=? WHERE id=?', [$a, $c]); });
+    test_order($f, 3000); test_order($g, 3000);
+    test_eq(user_earnings_breakdown($a)['sponsor_matching'], 225, 'making the parent the sponsor later cannot trigger a second-pair bonus');
+    test_eq(q_val('SELECT sponsor_id FROM income_first_match_evidence WHERE user_id=?', [$c]), 1, 'a later sponsor edit does not rewrite first-pair evidence');
+
+    // A directly sponsors D, but D is immediately under B, not A.
+    db_tx(function () use ($d, $a) { income_rules_ready(true); q('UPDATE users SET sponsor_id=? WHERE id=?', [$a, $d]); });
+    $h = test_member('H', $a, $d, 'L'); $i = test_member('I', $a, $d, 'R');
+    $bBonus = user_earnings_breakdown($b)['sponsor_matching'];
+    test_order($h, 3000); test_order($i, 3000);
+    test_eq(user_earnings_breakdown($a)['sponsor_matching'], 225, 'a personally sponsored grandchild does not pay the placement grandparent');
+    test_eq(user_earnings_breakdown($b)['sponsor_matching'], $bBonus, 'a nonsponsoring immediate parent does not receive the grandchild bonus either');
+    test_eq(q_val('SELECT eligible FROM income_first_match_evidence WHERE user_id=?', [$d]), 0, 'a deeper direct referral is explicitly ineligible');
+
+    // Freeze eligibility and amount while the parent is inactive.
+    $p = test_member('P', 1, 1, 'R');
+    $qChild = test_member('Q', $p, $p, 'L'); $r = test_member('R', $p, $p, 'R');
+    $s = test_member('S', 1, $qChild, 'L'); $t = test_member('T', 1, $qChild, 'R');
+    foreach ([$qChild, $r, $s, $t] as $id) { test_order($id, 3000); }
+    test_eq(q_val('SELECT first_bonus_status FROM income_matching_state WHERE user_id=?', [$qChild]), 'pending_parent', 'qualifying child bonus waits for an ineligible parent');
+    test_eq(q_val('SELECT first_bonus_amount FROM income_matching_state WHERE user_id=?', [$qChild]), 225, 'the pending bonus freezes the first-pair amount');
+    db_tx(function () use ($qChild) { income_rules_ready(true); q('UPDATE users SET sponsor_id=1 WHERE id=?', [$qChild]); });
+    test_check(move_user_position($qChild, $f, 'L', 1)[0], 'a matched child can move placement while its parent bonus is pending');
+    test_eq(q_val('SELECT placement_id FROM users WHERE id=?', [$qChild]), $f, 'the child now has a different placement parent');
+    db_tx(function () { income_rules_ready(true); q('UPDATE plan_settings SET sponsor_matching_percent=25 WHERE id=1'); }); get_plan(true);
+    test_order($p, 3000);
+    test_eq(user_earnings_breakdown($p)['sponsor_matching'], 225, 'the original bonus settles after sponsor, placement and rate changes');
+    test_eq(q_val('SELECT sponsor_id FROM income_first_match_evidence WHERE user_id=?', [$qChild]), $p, 'pending bonus retains its original direct sponsor');
+    test_eq(q_val('SELECT placement_parent_id FROM income_first_match_evidence WHERE user_id=?', [$qChild]), $p, 'pending bonus retains its original placement parent');
+    test_eq(q_val('SELECT first_bonus_status FROM income_matching_state WHERE user_id=?', [$qChild]), 'paid', 'the frozen pending bonus is marked paid');
+    db_tx(function () { income_rules_ready(true); q('UPDATE plan_settings SET sponsor_matching_percent=50 WHERE id=1'); }); get_plan(true);
+
+    // A child who cannot yet earn creates an eligible pending match; it too
+    // uses the relationship at the first pair, not at later activation.
+    $u = test_member('U', $r, $r, 'L'); $v = test_member('V', 1, $r, 'R');
+    $w = test_member('W', 1, $u, 'L'); $z = test_member('Z', 1, $u, 'R');
+    test_order($v, 3000); test_order($w, 3000); test_order($z, 3000);
+    test_eq(q_val('SELECT first_bonus_status FROM income_matching_state WHERE user_id=?', [$u]), 'pending_match', 'bonus waits while the matched child cannot yet earn');
+    $rBefore = user_earnings_breakdown($r)['sponsor_matching'];
+    db_tx(function () use ($u) { income_rules_ready(true); q('UPDATE users SET sponsor_id=1 WHERE id=?', [$u]); });
+    test_order($u, 3000);
+    test_eq(user_earnings_breakdown($r)['sponsor_matching'], $rBefore + 225, 'child activation pays the eligible parent recorded at first pair');
+    test_eq(q_val('SELECT first_bonus_status FROM income_matching_state WHERE user_id=?', [$u]), 'paid', 'pending child match is paid once after activation');
+    test_order($w, 3000); test_order($z, 3000);
+    test_eq(user_earnings_breakdown($r)['sponsor_matching'], $rBefore + 225, 'later matching pairs do not duplicate a previously deferred bonus');
+
+    // A corrupt decision must roll back the entire order, not silently pay or
+    // discard a bonus. C's recorded sponsor differs from its recorded parent.
+    q('UPDATE income_first_match_evidence SET eligible=1 WHERE user_id=?', [$c]);
+    q("INSERT INTO orders (order_no,user_id,total_bv,payment_mode,payment_status,status,created_at)
+       VALUES ('CORRUPT-EVIDENCE',?,3000,'bank_transfer','pending','pending',?)", [$f, now()]);
+    $corruptOrder = (int)db()->lastInsertId();
+    $tables = ['users' => 'id', 'orders' => 'id', 'commissions' => 'id', 'wallet_transactions' => 'id',
+        'bv_logs' => 'id', 'points_logs' => 'id', 'income_matching_state' => 'user_id',
+        'income_first_match_evidence' => 'user_id', 'income_sponsor_events' => 'member_id'];
+    $snapshot = [];
+    foreach ($tables as $table => $key) { $snapshot[$table] = test_digest("SELECT * FROM $table ORDER BY $key"); }
+    try { authorize_and_approve_order($corruptOrder, 1); test_check(false, 'inconsistent evidence must reject approval'); }
+    catch (RuntimeException $ex) { test_check(strpos($ex->getMessage(), 'Inconsistent first-match evidence') !== false, 'inconsistent eligibility fails closed'); }
+    foreach ($tables as $table => $key) {
+        test_eq(test_digest("SELECT * FROM $table ORDER BY $key"), $snapshot[$table], 'failed approval preserves ' . $table);
+    }
+    q('UPDATE income_first_match_evidence SET eligible=0 WHERE user_id=?', [$c]);
+    test_check(authorize_and_approve_order($corruptOrder, 1)[0], 'approval resumes after the inconsistent decision is corrected');
+
+    $pBeforeZero = user_earnings_breakdown($p)['sponsor_matching'];
+    db_tx(function () { income_rules_ready(true); q('UPDATE plan_settings SET sponsor_matching_percent=0 WHERE id=1'); }); get_plan(true);
+    $zeroChild = test_member('Zero child', $p, $p, 'L');
+    $zeroLeft = test_member('Zero left', 1, $zeroChild, 'L'); $zeroRight = test_member('Zero right', 1, $zeroChild, 'R');
+    foreach ([$zeroChild, $zeroLeft, $zeroRight] as $id) { test_order($id, 3000); }
+    $zeroState = q_row('SELECT first_bonus_amount,first_bonus_status FROM income_matching_state WHERE user_id=?', [$zeroChild]);
+    test_check((float)$zeroState['first_bonus_amount'] === 0.0 && $zeroState['first_bonus_status'] === 'none'
+        && (int)q_val('SELECT eligible FROM income_first_match_evidence WHERE user_id=?', [$zeroChild]) === 1,
+        'a zero-rate first pair records the eligible relationship without creating a bonus');
+    test_eq(user_earnings_breakdown($p)['sponsor_matching'], $pBeforeZero, 'the zero-rate first pair pays no bonus');
+    db_tx(function () { income_rules_ready(true); q('UPDATE plan_settings SET sponsor_matching_percent=50 WHERE id=1'); }); get_plan(true);
+    test_order($zeroLeft, 3000); test_order($zeroRight, 3000);
+    test_eq(user_earnings_breakdown($p)['sponsor_matching'], $pBeforeZero, 'a later rate increase and pair do not retroactively pay a zero-rate first match');
+}
+
+if ($scenario === 'observed_first_match') {
+    $a = test_member('A', 1, 1, 'L');
+    $b = test_member('B', $a, $a, 'L');
+    $c = test_member('C', $b, $b, 'L'); $d = test_member('D', $b, $b, 'R');
+    foreach ([$a, $b, $c, $d] as $id) { test_order($id, 3000); }
+    $observed = q_row('SELECT * FROM income_first_match_evidence WHERE user_id=?', [$b]);
+    $originalId = (int)q_val('SELECT first_bonus_commission_id FROM income_matching_state WHERE user_id=?', [$b]);
+    $originalCommission = test_digest('SELECT * FROM commissions WHERE id=' . $originalId);
+    test_check($observed['source'] === 'observed' && (int)$observed['eligible'] === 1
+        && (int)$observed['sponsor_id'] === $a && user_earnings_breakdown($a)['sponsor_matching'] == 225,
+        'fixture has an observed eligible first match and one paid bonus');
+    $unchanged = income_preview_reconciliation();
+    test_eq($unchanged['rows'][$b]['after']['first_match_evidence'], $observed,
+        'a projection with unchanged relationships preserves genuinely observed evidence');
+
+    db_tx(function () use ($b) { income_rules_ready(true); q('UPDATE users SET sponsor_id=1 WHERE id=?', [$b]); });
+    $before = [test_digest('SELECT * FROM users ORDER BY id'), test_digest('SELECT * FROM commissions ORDER BY id'),
+        test_digest('SELECT * FROM wallet_transactions ORDER BY id'), test_digest('SELECT * FROM income_matching_state ORDER BY user_id'),
+        test_digest('SELECT * FROM income_first_match_evidence ORDER BY user_id')];
+    $preview = income_preview_reconciliation();
+    test_eq(count($preview['errors']), 0, 'changed observed relationship can be reviewed without a wallet shortfall');
+    test_check($preview['rows'][$b]['before']['first_match_evidence'] === $observed
+        && $preview['rows'][$b]['after']['first_match_evidence']['source'] === 'reconciled'
+        && (int)$preview['rows'][$b]['after']['first_match_evidence']['sponsor_id'] === 1
+        && (int)$preview['rows'][$b]['after']['first_match_evidence']['eligible'] === 0,
+        'review distinguishes the observed first-pair sponsor from the new current projection');
+    test_eq($preview['rows'][$a]['adjustments']['sponsor_matching'], -225, 'review shows the first-match correction before confirmation');
+    test_eq([test_digest('SELECT * FROM users ORDER BY id'), test_digest('SELECT * FROM commissions ORDER BY id'),
+        test_digest('SELECT * FROM wallet_transactions ORDER BY id'), test_digest('SELECT * FROM income_matching_state ORDER BY user_id'),
+        test_digest('SELECT * FROM income_first_match_evidence ORDER BY user_id')], $before,
+        'projecting a changed observed relationship does not modify any records');
+
+    $run = income_apply_reconciliation($preview['hash'], 1);
+    $entry = q_row('SELECT before_json,after_json FROM income_recalc_entries WHERE run_id=? AND user_id=?', [$run['run_id'], $b]);
+    $oldAudit = json_decode($entry['before_json'], true); $newAudit = json_decode($entry['after_json'], true);
+    $decision = q_row('SELECT * FROM income_first_match_evidence WHERE user_id=?', [$b]);
+    test_check($oldAudit['values']['first_match_evidence']['source'] === 'observed'
+        && (int)$oldAudit['values']['first_match_evidence']['sponsor_id'] === $a
+        && $newAudit['first_match_evidence']['source'] === 'reconciled'
+        && (int)$newAudit['first_match_evidence']['recalc_run_id'] === $run['run_id']
+        && $decision['source'] === 'reconciled' && (int)$decision['eligible'] === 0,
+        'explicit apply records both the observed evidence and reviewed replacement in the audit');
+    test_eq(test_digest('SELECT * FROM commissions WHERE id=' . $originalId), $originalCommission,
+        'review appends a correction without rewriting the original first-match commission');
+    test_eq(user_earnings_breakdown($a)['sponsor_matching'], 0, 'the reviewed correction changes the first-match total once');
+    db_tx(function () use ($b, $a) { income_rules_ready(true); q('UPDATE users SET sponsor_id=? WHERE id=?', [$a, $b]); });
+    test_order($c, 3000); test_order($d, 3000);
+    test_eq(user_earnings_breakdown($a)['sponsor_matching'], 0, 'a later sponsor edit and pair do not automatically undo the reviewed decision');
+}
+
+if ($scenario === 'legacy_first_match') {
+    $a = test_member('A', 1, 1, 'L');
+    $b = test_member('B', $a, $a, 'L'); $c = test_member('C', 1, $a, 'R');
+    $d = test_member('D', 1, $b, 'L'); $e = test_member('E', 1, $b, 'R');
+    $f = test_member('F', 1, $c, 'L'); $g = test_member('G', 1, $c, 'R');
+    foreach ([$b, $d, $e, $f, $g] as $id) { test_order($id, 3000); }
+    test_eq(q_val('SELECT first_bonus_status FROM income_matching_state WHERE user_id=?', [$b]), 'pending_parent', 'fixture has an eligible bonus waiting for its parent');
+    test_eq(q_val('SELECT pending_pairs FROM income_matching_state WHERE user_id=?', [$c]), 1, 'fixture has an ineligible child with a deferred pair');
+    // Model v1.8.63 rows: sponsorship at the first pair was never captured.
+    q('DELETE FROM income_first_match_evidence WHERE user_id IN (?,?)', [$b, $c]);
+    q("UPDATE income_matching_state SET first_bonus_status='pending_match' WHERE user_id=?", [$c]);
+    // Another old event was already paid under the former placement-only rule.
+    $h = test_member('H', 1, $d, 'L'); $i = test_member('I', 1, $d, 'R');
+    test_order($h, 3000); test_order($i, 3000);
+    $oldPaid = add_commission($b, null, 'sponsor_matching', 225, 0, null, 'Pre-upgrade placement-only bonus');
+    q("UPDATE income_matching_state SET first_bonus_status='paid',first_bonus_commission_id=? WHERE user_id=?", [$oldPaid, $d]);
+    q('DELETE FROM income_first_match_evidence WHERE user_id=?', [$d]);
+    $oldPaidDigest = test_digest('SELECT * FROM commissions WHERE id=' . (int)$oldPaid);
+    test_order($h, 3000); test_order($i, 3000);
+    test_eq(user_earnings_breakdown($b)['sponsor_matching'], 225, 'already-paid legacy first-match income is neither repaid nor reversed by later pairs');
+    test_eq(q_val('SELECT first_bonus_status FROM income_matching_state WHERE user_id=?', [$d]), 'paid', 'already-paid legacy status remains paid');
+    test_eq(q_val('SELECT COUNT(*) FROM income_first_match_evidence WHERE user_id=?', [$d]), 0, 'later pairs do not fabricate old sponsorship evidence');
+    test_eq(test_digest('SELECT * FROM commissions WHERE id=' . (int)$oldPaid), $oldPaidDigest, 'already-paid legacy commission row remains intact');
+    $oldCommission = add_commission($a, null, 'sponsor_matching', 450, 0, null, 'Pre-upgrade paid first-match income');
+    q("INSERT INTO payouts (user_id,request_no,amount,tds_amount,admin_charge,net_amount,status,paid_at,created_at)
+       VALUES (?, 'FIRST-MATCH-OLD',100,5,5,90,'paid',?,?)", [$a, now(), now()]);
+    $oldPayout = (int)db()->lastInsertId();
+    db_tx(function () use ($a, $oldPayout) { debit_wallet($a, 100, 'payout', $oldPayout, 'Pre-upgrade paid payout'); });
+    $oldCommissionDigest = test_digest('SELECT * FROM commissions WHERE id=' . (int)$oldCommission);
+    $oldPayoutDigest = test_digest('SELECT * FROM payouts WHERE id=' . $oldPayout);
+
+    income_change_member_status($c, 'activate');
+    test_eq(user_earnings_breakdown($c)['binary'], 450, 'legacy child can receive its own pending pair income');
+    test_eq(q_val('SELECT first_bonus_status FROM income_matching_state WHERE user_id=?', [$c]), 'pending_match', 'unverified pending-match bonus remains held after child activation');
+    income_change_member_status($a, 'activate');
+    test_eq(q_val('SELECT first_bonus_status FROM income_matching_state WHERE user_id=?', [$b]), 'pending_parent', 'unverified pending-parent bonus remains held after parent activation');
+    test_eq(user_earnings_breakdown($a)['sponsor_matching'], 450, 'activations neither pay nor reverse old first-match income');
+    test_eq(test_digest('SELECT * FROM commissions WHERE id=' . (int)$oldCommission), $oldCommissionDigest, 'old paid commission remains unchanged before review');
+    test_eq(test_digest('SELECT * FROM payouts WHERE id=' . $oldPayout), $oldPayoutDigest, 'paid payout remains unchanged before review');
+
+    $before = [test_digest('SELECT * FROM users ORDER BY id'), test_digest('SELECT * FROM commissions ORDER BY id'),
+        test_digest('SELECT * FROM wallet_transactions ORDER BY id'), test_digest('SELECT * FROM payouts ORDER BY id'),
+        test_digest('SELECT * FROM income_matching_state ORDER BY user_id'), test_digest('SELECT * FROM income_first_match_evidence ORDER BY user_id')];
+    $preview = income_preview_reconciliation();
+    test_eq(count($preview['errors']), 0, 'legacy first-match review is applicable without a shortfall');
+    test_check($preview['summary']['unverified_first_matches'] >= 2 && $preview['summary']['legacy_pending_first_matches'] >= 2,
+        'review identifies both pending first-match events with missing evidence');
+    test_check($preview['rows'][$b]['before']['first_match_evidence'] === null
+        && $preview['rows'][$b]['after']['first_match_evidence']['source'] === 'reconciled'
+        && $preview['rows'][$b]['after']['matching_state']['first_bonus_status'] === 'paid',
+        'review projects a qualifying current parent-sponsor relationship without claiming it was observed');
+    test_eq($preview['rows'][$c]['after']['matching_state']['first_bonus_status'], 'none', 'review projects no bonus for a mismatched current sponsor');
+    test_eq($preview['rows'][$a]['adjustments']['sponsor_matching'], -225, 'review shows the prospective historical first-match wallet debit');
+    test_eq([test_digest('SELECT * FROM users ORDER BY id'), test_digest('SELECT * FROM commissions ORDER BY id'),
+        test_digest('SELECT * FROM wallet_transactions ORDER BY id'), test_digest('SELECT * FROM payouts ORDER BY id'),
+        test_digest('SELECT * FROM income_matching_state ORDER BY user_id'), test_digest('SELECT * FROM income_first_match_evidence ORDER BY user_id')], $before,
+        'opening the preview changes no financial, matching or evidence records');
+    $run = income_apply_reconciliation($preview['hash'], 1);
+    test_eq(q_val('SELECT first_bonus_status FROM income_matching_state WHERE user_id=?', [$b]), 'paid', 'explicit review resolves the qualifying pending event');
+    test_eq(q_val('SELECT first_bonus_status FROM income_matching_state WHERE user_id=?', [$c]), 'none', 'explicit review resolves the nonqualifying pending event');
+    $decisions = q_all('SELECT * FROM income_first_match_evidence WHERE user_id IN (?,?) ORDER BY user_id', [$b, $c]);
+    test_check(count($decisions) === 2 && $decisions[0]['source'] === 'reconciled' && (int)$decisions[0]['eligible'] === 1
+        && $decisions[1]['source'] === 'reconciled' && (int)$decisions[1]['eligible'] === 0
+        && (int)$decisions[0]['recalc_run_id'] === $run['run_id'], 'reconciled decisions identify the reviewed audit run');
+    test_eq(test_digest('SELECT * FROM commissions WHERE id=' . (int)$oldCommission), $oldCommissionDigest, 'explicit review appends a correction without rewriting the old commission');
+    test_eq(test_digest('SELECT * FROM payouts WHERE id=' . $oldPayout), $oldPayoutDigest, 'explicit review never rewrites the paid payout');
+    $entry = q_row('SELECT before_json,after_json FROM income_recalc_entries WHERE run_id=? AND user_id=?', [$run['run_id'], $b]);
+    $beforeAudit = json_decode($entry['before_json'], true); $afterAudit = json_decode($entry['after_json'], true);
+    test_check($beforeAudit['values']['first_match_evidence'] === null && (int)$afterAudit['first_match_evidence']['recalc_run_id'] === $run['run_id'],
+        'audit records both the unknown prior evidence and the reconciled decision');
+    $numCommissions = (int)q_val('SELECT COUNT(*) FROM commissions');
+    $evidenceDigest = test_digest('SELECT * FROM income_first_match_evidence ORDER BY user_id');
+    $again = income_preview_reconciliation(); income_apply_reconciliation($again['hash'], 1);
+    test_eq(q_val('SELECT COUNT(*) FROM commissions'), $numCommissions, 'repeating a reviewed reconciliation creates no duplicate income');
+    test_eq(test_digest('SELECT * FROM income_first_match_evidence ORDER BY user_id'), $evidenceDigest, 'a repeated review preserves unchanged evidence and its original run');
+    $stale = income_preview_reconciliation();
+    q('UPDATE income_first_match_evidence SET recorded_at=DATE_ADD(recorded_at, INTERVAL 1 SECOND) WHERE user_id=?', [$b]);
+    $runs = (int)q_val('SELECT COUNT(*) FROM income_recalc_runs');
+    try { income_apply_reconciliation($stale['hash'], 1); test_check(false, 'changed evidence must reject a stale review'); }
+    catch (RuntimeException $ex) { test_check(strpos($ex->getMessage(), 'changed since') !== false, 'changed first-match evidence invalidates the reviewed snapshot'); }
+    test_eq(q_val('SELECT COUNT(*) FROM income_recalc_runs'), $runs, 'stale evidence creates no reconciliation audit run');
+}
+
+if ($scenario === 'first_match_storage') {
+    $member = test_member('Storage', 1, 1, 'L');
+    q("INSERT INTO orders (order_no,user_id,total_bv,payment_mode,payment_status,status,created_at)
+       VALUES ('STORAGE-GUARD',?,3000,'bank_transfer','pending','pending',?)", [$member, now()]);
+    $orderId = (int)db()->lastInsertId();
+    $before = [test_digest('SELECT * FROM users ORDER BY id'), test_digest('SELECT * FROM income_matching_state ORDER BY user_id'),
+        test_digest('SELECT * FROM income_sponsor_events ORDER BY member_id'), test_digest('SELECT * FROM commissions ORDER BY id'),
+        test_digest('SELECT * FROM wallet_transactions ORDER BY id'), test_digest('SELECT * FROM bv_logs ORDER BY id')];
+    db()->exec('DROP TABLE income_first_match_evidence');
+    try { authorize_and_approve_order($orderId, 1); test_check(false, 'missing first-match storage must reject order approval'); }
+    catch (RuntimeException $ex) { test_check(strpos($ex->getMessage(), 'First-match income storage') !== false, 'missing first-match storage fails closed'); }
+    test_eq(q_val('SELECT payment_status FROM orders WHERE id=?', [$orderId]), 'pending', 'failed approval rolls back payment authorization');
+    test_eq(q_val('SELECT status FROM orders WHERE id=?', [$orderId]), 'pending', 'failed approval keeps the order pending');
+    test_eq([test_digest('SELECT * FROM users ORDER BY id'), test_digest('SELECT * FROM income_matching_state ORDER BY user_id'),
+        test_digest('SELECT * FROM income_sponsor_events ORDER BY member_id'), test_digest('SELECT * FROM commissions ORDER BY id'),
+        test_digest('SELECT * FROM wallet_transactions ORDER BY id'), test_digest('SELECT * FROM bv_logs ORDER BY id')], $before,
+        'missing storage rolls back all partial business changes');
+    try { income_preview_reconciliation(); test_check(false, 'missing storage must block reconciliation'); }
+    catch (RuntimeException $ex) { test_check(strpos($ex->getMessage(), 'tables are missing') !== false, 'missing storage blocks historical preview'); }
+    foreach (install_schema() as $sql) {
+        if (strpos($sql, 'CREATE TABLE IF NOT EXISTS income_first_match_evidence (') === 0) { db()->exec($sql); break; }
+    }
+    db()->exec('ALTER TABLE income_first_match_evidence ENGINE=MyISAM');
+    try { authorize_and_approve_order($orderId, 1); test_check(false, 'nontransactional evidence storage must reject approval'); }
+    catch (RuntimeException $ex) { test_check(strpos($ex->getMessage(), 'First-match income storage') !== false, 'nontransactional evidence storage fails closed'); }
+    test_eq(q_val('SELECT status FROM orders WHERE id=?', [$orderId]), 'pending', 'nontransactional storage leaves order untouched');
+    db()->exec('ALTER TABLE income_first_match_evidence ENGINE=InnoDB');
+    db()->exec('ALTER TABLE income_first_match_evidence MODIFY eligible VARCHAR(5) NULL');
+    try { authorize_and_approve_order($orderId, 1); test_check(false, 'incompatible evidence columns must reject approval'); }
+    catch (RuntimeException $ex) { test_check(strpos($ex->getMessage(), 'First-match income storage') !== false, 'incompatible evidence columns fail closed'); }
+    test_eq(q_val('SELECT status FROM orders WHERE id=?', [$orderId]), 'pending', 'incompatible columns leave the order untouched');
+    db()->exec('ALTER TABLE income_first_match_evidence MODIFY eligible TINYINT(1) NOT NULL');
+    db()->exec('ALTER TABLE income_first_match_evidence DROP PRIMARY KEY');
+    try { authorize_and_approve_order($orderId, 1); test_check(false, 'evidence without a unique member key must reject approval'); }
+    catch (RuntimeException $ex) { test_check(strpos($ex->getMessage(), 'First-match income storage') !== false, 'missing evidence primary key fails closed'); }
+    db()->exec('ALTER TABLE income_first_match_evidence ADD PRIMARY KEY (user_id)');
+    test_check(authorize_and_approve_order($orderId, 1)[0], 'approval resumes after correct transactional storage is installed');
 }
 
 echo "OK: $scenario ($checks checks)\n";

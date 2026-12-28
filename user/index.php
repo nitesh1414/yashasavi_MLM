@@ -232,7 +232,7 @@ require __DIR__ . '/../includes/dash_header.php';
             <table class="kv-table" style="width:100%">
                 <tr><td>Direct Sponsor Income</td><td><b><?= money($earn['sponsor']) ?></b></td></tr>
                 <tr><td>Matching Pair Income</td><td><b><?= money($earn['binary']) ?></b></td></tr>
-                <tr><td>Placement Child First-Match Bonus</td><td><b><?= money($earn['sponsor_matching']) ?></b></td></tr>
+                <tr><td>First-Match Bonus</td><td><b><?= money($earn['sponsor_matching']) ?></b></td></tr>
                 <tr><td>Rank Rewards</td><td><b><?= money($earn['rank']) ?></b></td></tr>
                 <tr><td>Points — rank ladder</td><td><b><?= number_format((float)$u['reward_points']) ?> P</b></td></tr>
                 <?php

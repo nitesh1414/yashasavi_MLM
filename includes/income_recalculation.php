@@ -1,13 +1,14 @@
 <?php
 /**
- * Reviewable, append-only historical reconciliation for income rules 1.8.50.
- * Never called by order approval or a sponsor/tree edit. A preview is based on
- * current placement, sponsor, saved Self BV and current plan/rank settings.
+ * Reviewable, append-only historical reconciliation. Never called by order
+ * approval or a sponsor/tree edit. A preview uses current relationships,
+ * saved Self BV and current plan/rank settings, not a replay of old events.
  */
+const INCOME_RECALC_ALGORITHM = 'income-rules-1.8.64-1';
 
 function income_recalc_schema_ready()
 {
-    $tables = ['income_matching_state', 'income_sponsor_events', 'income_rank_events', 'income_recalc_runs', 'income_recalc_entries',
+    $tables = ['income_matching_state', 'income_first_match_evidence', 'income_sponsor_events', 'income_rank_events', 'income_recalc_runs', 'income_recalc_entries',
         'weekly_payout_runs', 'weekly_payout_reservations'];
     $marks = implode(',', array_fill(0, count($tables), '?'));
     return (int)q_val("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ($marks)", $tables) === count($tables);
@@ -76,9 +77,9 @@ function income_recalc_lock_inputs()
     // protect against legacy/non-engine writers.
     income_rules_ready(true);
     foreach (['plan_settings', 'ranks', 'users', 'orders', 'commissions', 'wallet_transactions', 'payouts',
-              'income_matching_state', 'income_sponsor_events', 'income_rank_events',
+              'income_matching_state', 'income_first_match_evidence', 'income_sponsor_events', 'income_rank_events',
               'weekly_payout_runs', 'weekly_payout_reservations'] as $table) {
-        $key = $table === 'plan_settings' ? 'id' : ($table === 'income_matching_state' ? 'user_id'
+        $key = $table === 'plan_settings' ? 'id' : (in_array($table, ['income_matching_state', 'income_first_match_evidence'], true) ? 'user_id'
              : ($table === 'income_sponsor_events' ? 'member_id' : ($table === 'income_rank_events' ? 'user_id, rank_id'
              : ($table === 'weekly_payout_runs' ? 'period_end' : ($table === 'weekly_payout_reservations' ? 'payout_id' : 'id')))));
         $stmt = q("SELECT $key FROM $table ORDER BY $key FOR UPDATE");
@@ -93,6 +94,7 @@ function income_calculate_reconciliation()
     if (!income_recalc_schema_ready()) {
         throw new RuntimeException('The income database tables are missing. Ask your developer to apply DATABASE_CHANGES.sql first.');
     }
+    income_first_match_storage_ready();
     $plan = q_row("SELECT * FROM plan_settings WHERE id = 1");
     if (!$plan) { throw new RuntimeException('The MLM plan settings are missing.'); }
     $ranks = q_all("SELECT id, name, min_points, reward_amount FROM ranks ORDER BY id");
@@ -111,14 +113,15 @@ function income_calculate_reconciliation()
     $ledger = q_all("SELECT user_id, COUNT(*) AS n, COALESCE(SUM(CASE WHEN type = 'credit' THEN amount ELSE -amount END), 0) AS balance
                      FROM wallet_transactions GROUP BY user_id ORDER BY user_id");
     $matchingStates = q_all("SELECT * FROM income_matching_state ORDER BY user_id");
+    $firstMatchEvidence = q_all("SELECT * FROM income_first_match_evidence ORDER BY user_id");
     $sponsorEvents = q_all("SELECT * FROM income_sponsor_events ORDER BY member_id");
     $rankEvents = q_all("SELECT * FROM income_rank_events ORDER BY user_id, rank_id");
     $marker = q_val("SELECT svalue FROM settings WHERE skey = 'income_rules_1850'", [], '');
     $mutex = q_val("SELECT svalue FROM settings WHERE skey = 'income_lock_1850'", [], '');
-    $snapshot = ['algorithm' => 'income-rules-1.8.50-1', 'marker' => $marker, 'mutex' => $mutex, 'plan' => $plan, 'ranks' => $ranks,
+    $snapshot = ['algorithm' => INCOME_RECALC_ALGORITHM, 'marker' => $marker, 'mutex' => $mutex, 'plan' => $plan, 'ranks' => $ranks,
         'users' => $usersList, 'orders' => $orders, 'commissions' => $commissions, 'payouts' => $payouts,
         'reservations' => $reservations, 'ledger' => $ledger, 'matching' => $matchingStates,
-        'sponsors' => $sponsorEvents, 'rank_events' => $rankEvents];
+        'first_match_evidence' => $firstMatchEvidence, 'sponsors' => $sponsorEvents, 'rank_events' => $rankEvents];
     $hash = hash('sha256', income_recalc_json($snapshot));
     $errors = [];
     if ($mutex !== '1') {
@@ -127,7 +130,7 @@ function income_calculate_reconciliation()
     // Atomic rollback and range locking cannot be promised on MyISAM or
     // other non-transactional legacy tables. Refuse to apply in that case.
     $requiredTables = ['settings', 'admins', 'plan_settings', 'ranks', 'users', 'orders', 'commissions', 'wallet_transactions',
-        'payouts', 'bv_logs', 'points_logs', 'income_matching_state', 'income_sponsor_events', 'income_rank_events',
+        'payouts', 'bv_logs', 'points_logs', 'income_matching_state', 'income_first_match_evidence', 'income_sponsor_events', 'income_rank_events',
         'income_recalc_runs', 'income_recalc_entries', 'weekly_payout_runs', 'weekly_payout_reservations'];
     $marks = implode(',', array_fill(0, count($requiredTables), '?'));
     $engines = [];
@@ -221,7 +224,7 @@ function income_calculate_reconciliation()
     if ($processed !== count($users)) { $errors[] = 'The placement tree contains a cycle or an invalid parent link.'; }
 
     $orderByUser = []; $earned = []; $taken = []; $reserved = []; $ledgerByUser = [];
-    $oldMatching = []; $oldSponsor = []; $oldRanks = [];
+    $oldMatching = []; $oldEvidence = []; $oldSponsor = []; $oldRanks = [];
     foreach ($orders as $o) { $orderByUser[(int)$o['user_id']] = $o; }
     foreach ($commissions as $c) { $earned[(int)$c['user_id']][$c['type']] = (float)$c['amount']; }
     foreach ($payouts as $p) { $taken[(int)$p['user_id']] = (float)$p['taken']; }
@@ -231,9 +234,24 @@ function income_calculate_reconciliation()
     }
     foreach ($ledger as $l) { $ledgerByUser[(int)$l['user_id']] = (float)$l['balance']; }
     foreach ($matchingStates as $m) { $oldMatching[(int)$m['user_id']] = $m; }
+    foreach ($firstMatchEvidence as $e) {
+        $id = (int)$e['user_id']; $oldEvidence[$id] = $e;
+        $m = $oldMatching[$id] ?? null;
+        $parent = (int)$e['placement_parent_id']; $sponsor = (int)$e['sponsor_id']; $eligible = (int)$e['eligible'];
+        $expected = $parent > 0 && $parent === $sponsor ? 1 : 0;
+        if (!$m || (int)$m['first_match_seen'] !== 1 || $parent !== (int)$m['first_parent_id']
+            || $parent === $id || $sponsor === $id || ($parent && !isset($users[$parent])) || ($sponsor && !isset($users[$sponsor]))
+            || !in_array($eligible, [0, 1], true) || $eligible !== $expected
+            || !in_array($e['source'], ['observed', 'reconciled'], true)
+            || ($e['source'] === 'observed' && $e['recalc_run_id'] !== null)
+            || ($e['source'] === 'reconciled' && (int)$e['recalc_run_id'] <= 0)
+            || (!$eligible && $m['first_bonus_status'] !== 'none')) {
+            $errors[] = 'First-match evidence for member ID ' . $id . ' is inconsistent; inspect the income records.';
+        }
+    }
     foreach ($sponsorEvents as $e) { $oldSponsor[(int)$e['member_id']] = $e; }
     foreach ($rankEvents as $e) { $oldRanks[(int)$e['user_id']][] = $e; }
-    foreach ([$orderByUser, $earned, $taken, $reserved, $ledgerByUser, $oldMatching, $oldSponsor, $oldRanks] as $byUser) {
+    foreach ([$orderByUser, $earned, $taken, $reserved, $ledgerByUser, $oldMatching, $oldEvidence, $oldSponsor, $oldRanks] as $byUser) {
         foreach ($byUser as $id => $_) {
             if (!isset($users[$id])) { $errors[] = 'Business data references missing member ID ' . $id . '.'; }
         }
@@ -265,9 +283,21 @@ function income_calculate_reconciliation()
             }
         }
         $parent = (int)$u['placement_id'];
+        $sponsor = (int)$u['sponsor_id'];
+        $eligible = $parent > 0 && $parent !== $id && $parent === $sponsor;
         $bonusStatus = 'none';
-        if ($pairCount > 0 && $parent && $firstBonus > 0 && isset($users[$parent])) {
+        if ($pairCount > 0 && $eligible && $firstBonus > 0 && isset($users[$parent])) {
             $bonusStatus = !$canMatch ? 'pending_match' : (income_can_earn($users[$parent], $plan) ? 'paid' : 'pending_parent');
+        }
+        // This is a current-relationship projection, not proof of the past.
+        // Preserve real observed evidence when it still matches the projection.
+        $firstEvidence = $pairCount > 0 ? ['user_id' => $id, 'placement_parent_id' => $parent ?: null,
+            'sponsor_id' => $sponsor ?: null, 'eligible' => $eligible ? 1 : 0, 'source' => 'reconciled',
+            'recalc_run_id' => null, 'recorded_at' => null] : null;
+        $oldDecision = $oldEvidence[$id] ?? null;
+        if ($firstEvidence && $oldDecision && (int)$oldDecision['placement_parent_id'] === $parent
+            && (int)$oldDecision['sponsor_id'] === $sponsor && (int)$oldDecision['eligible'] === (int)$firstEvidence['eligible']) {
+            $firstEvidence = $oldDecision;
         }
         $matching = [
             'processed_bv' => round($pairCount * $unit, 2), 'points_processed_bv' => round($pairCount * $unit, 2),
@@ -290,7 +320,7 @@ function income_calculate_reconciliation()
                 'points' => (int)$u['reward_points'], 'rank_id' => $u['rank_id'] === null ? null : (int)$u['rank_id'],
                 'wallet' => (float)$u['wallet_balance'], 'total_earned' => (float)$u['total_earned'],
                 'earnings' => $oldEarnings, 'matching_state' => $oldMatching[$id] ?? null,
-                'sponsor_event' => $oldSponsor[$id] ?? null, 'rank_events' => $oldRanks[$id] ?? [],
+                'first_match_evidence' => $oldEvidence[$id] ?? null, 'sponsor_event' => $oldSponsor[$id] ?? null, 'rank_events' => $oldRanks[$id] ?? [],
                 'ledger_balance' => $ledgerByUser[$id] ?? 0, 'payout_taken' => $taken[$id] ?? 0,
                 'payout_reserved' => $reserved[$id] ?? 0,
             ],
@@ -299,7 +329,8 @@ function income_calculate_reconciliation()
                 'points' => $points, 'rank_id' => $best, 'earnings' => ['sponsor' => 0.0,
                     'binary' => $canMatch ? round($pairCount * $rate, 2) : 0.0,
                     'sponsor_matching' => 0.0, 'rank' => $rankAmount],
-                'matching_state' => $matching, 'sponsor_event' => null, 'rank_events' => $newRankEvents,
+                'matching_state' => $matching, 'first_match_evidence' => $firstEvidence,
+                'sponsor_event' => null, 'rank_events' => $newRankEvents,
             ],
         ];
     }
@@ -313,7 +344,8 @@ function income_calculate_reconciliation()
             'amount' => $sponsorRate, 'joining_bv' => $threshold, 'status' => $status, 'commission_id' => null];
         if ($status === 'paid') { $rows[$sid]['after']['earnings']['sponsor'] = round($rows[$sid]['after']['earnings']['sponsor'] + $sponsorRate, 2); }
     }
-    // Exactly one bonus per immediate placement child, based on its first pair.
+    // Exactly one bonus per immediate child who was directly sponsored by
+    // that parent in the CURRENT relationships used for this review.
     foreach ($rows as $id => $row) {
         $m = $row['after']['matching_state'];
         if ($m['first_bonus_status'] === 'paid') {
@@ -323,9 +355,17 @@ function income_calculate_reconciliation()
     }
     $summary = ['members' => count($rows), 'approved_orders' => 0, 'self_bv_discrepancies' => 0,
         'ledger_discrepancies' => 0, 'overpaid_members' => 0, 'changed_members' => 0,
+        'unverified_first_matches' => 0, 'legacy_pending_first_matches' => 0,
         'credits' => 0.0, 'debits' => 0.0, 'net' => 0.0, 'old_earnings' => 0.0, 'new_earnings' => 0.0];
     foreach ($rows as $id => &$row) {
         $summary['approved_orders'] += $row['approved_orders'];
+        $oldState = $row['before']['matching_state'];
+        if ($oldState && (int)$oldState['first_match_seen'] === 1 && !$row['before']['first_match_evidence']) {
+            $summary['unverified_first_matches']++;
+            if (in_array($oldState['first_bonus_status'], ['pending_match', 'pending_parent'], true)) {
+                $summary['legacy_pending_first_matches']++;
+            }
+        }
         $row['self_bv_difference'] = round($row['self_bv'] - $row['approved_bv'], 2);
         $row['ledger_difference'] = round($row['before']['wallet'] - $row['before']['ledger_balance'], 2);
         if (abs($row['self_bv_difference']) >= 0.01) { $summary['self_bv_discrepancies']++; }
@@ -428,7 +468,7 @@ function income_apply_reconciliation($expectedHash, $adminId)
         // crosses midnight or a payout cutoff while it is being applied.
         $runTs = now();
         q("INSERT INTO income_recalc_runs (admin_id, snapshot_hash, plan_json, summary_json, created_at) VALUES (?, ?, ?, ?, ?)",
-            [(int)$adminId, $preview['hash'], income_recalc_json(['plan' => $preview['plan'], 'ranks' => $preview['ranks'], 'algorithm' => 'income-rules-1.8.50-1']),
+            [(int)$adminId, $preview['hash'], income_recalc_json(['plan' => $preview['plan'], 'ranks' => $preview['ranks'], 'algorithm' => INCOME_RECALC_ALGORITHM]),
              income_recalc_json($preview['summary']), $runTs]);
         $runId = (int)db()->lastInsertId();
         foreach ($preview['rows'] as $row) {
@@ -460,6 +500,23 @@ function income_apply_reconciliation($expectedHash, $adminId)
                [$id, $m['processed_bv'], $m['points_processed_bv'], $m['pending_pairs'], $m['pending_bv'], $m['pending_amount'],
                 $m['pending_points'], $m['first_match_seen'], $m['first_parent_id'], $m['first_bonus_amount'],
                 $m['first_bonus_order_id'], $m['first_bonus_commission_id'], $m['first_bonus_status']]);
+            $evidence = $after['first_match_evidence'];
+            if (!$evidence) {
+                q("DELETE FROM income_first_match_evidence WHERE user_id = ?", [$id]);
+            } else {
+                if ($evidence['source'] === 'reconciled' && !$evidence['recalc_run_id']) {
+                    $evidence['recalc_run_id'] = $runId;
+                    $evidence['recorded_at'] = $runTs;
+                }
+                q("INSERT INTO income_first_match_evidence
+                   (user_id, placement_parent_id, sponsor_id, eligible, source, recalc_run_id, recorded_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)
+                   ON DUPLICATE KEY UPDATE placement_parent_id=VALUES(placement_parent_id), sponsor_id=VALUES(sponsor_id),
+                   eligible=VALUES(eligible), source=VALUES(source), recalc_run_id=VALUES(recalc_run_id), recorded_at=VALUES(recorded_at)",
+                   [$id, $evidence['placement_parent_id'], $evidence['sponsor_id'], $evidence['eligible'],
+                    $evidence['source'], $evidence['recalc_run_id'], $evidence['recorded_at']]);
+                $after['first_match_evidence'] = $evidence;
+            }
             $event = $after['sponsor_event'];
             if (!$event) {
                 q("DELETE FROM income_sponsor_events WHERE member_id = ?", [$id]);

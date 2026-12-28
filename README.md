@@ -20,7 +20,7 @@ super-admin MLM management console, in one self-contained PHP + MySQL codebase w
 - Binary genealogy tree viewer (re-root into your own downline)
 - Team lists (all placement downline / left leg / right leg / personally sponsored members, with search)
 - Shop with cart, wallet or bank-transfer checkout, order history & invoice view
-- Earnings breakdown (sponsor / matching / placement first-match / rank), wallet statement
+- Earnings breakdown (sponsor / matching / first-match / rank), wallet statement
 - Payout requests with recorded TDS and admin deductions; current-rate estimates are labelled separately
 - Profile (personal / bank / KYC) and password management
 
@@ -42,7 +42,7 @@ super-admin MLM management console, in one self-contained PHP + MySQL codebase w
   audited outstanding-only regeneration, dependency-reviewed reversible hiding and
   CSV export; manual/legacy requests are handled individually
 - E-wallets: full transaction ledger + manual credit/debit adjustments
-- MLM plan settings (joining BV, sponsor rate, pair unit and rate, placement first-match
+- MLM plan settings (joining BV, sponsor rate, pair unit and rate, direct-sponsor first-match
   percentage, points, TDS, admin charge and payout minimum)
 - Points-based rank ladder and one-time rank rewards, eligible reward deliveries with
   correction history, announcements, staff accounts and business reports
@@ -55,13 +55,19 @@ super-admin MLM management console, in one self-contained PHP + MySQL codebase w
 | Joining eligibility | 3,000 saved Self BV, or manual earning activation |
 | Direct sponsor bonus | ₹300 once per personally sponsored member completing joining BV |
 | Binary matching | ₹450 for each eligible 3,000 left + 3,000 right BV pair |
-| Placement first-match bonus | ₹225 once to the matched member's immediate placement parent |
+| Direct-sponsor first-match bonus | ₹225 once when the matched member's immediate placement parent is also their direct sponsor |
 | Points and ranks | 1 point per eligible pair; one-time rewards at configured rank thresholds |
 | Payouts | ₹500 minimum, 5% TDS and 5% admin charge |
 
 Sponsor and placement relationships are independent. The sponsor receives the direct
-bonus; the immediate placement parent receives the first-match bonus. Matching does not
-require prior sponsor income. Unmatched BV and ineligible income can carry forward.
+joining bonus. The first-match bonus is paid only when the immediate placement parent
+and direct sponsor are the same member; a deeper direct referral or an immediate child
+sponsored by somebody else does not qualify. The decision, parent, sponsor and configured
+amount are frozen at the child's **first pair**, even if matching or the parent's earning
+eligibility is deferred. Later relationship, rate or placement changes and later pairs do
+not automatically alter that decision. First-match totals can also include retained legacy
+placement-only credits and separately reviewed reconciliation adjustments. Matching does
+not require prior sponsor income. Unmatched BV and ineligible income can carry forward.
 The actual thresholds and rates are configurable, and existing installations retain
 their own settings. There is no automatic level income. The legacy `daily_cap` and
 `monthly_cap` fields are **not enforced** by this engine.
@@ -73,7 +79,7 @@ rules to existing members, an active superadmin can:
    Saving alone does not recalculate historical income or BV.
 2. Select **Recalculate Income & BV** on that page. The preview shows the saved rules
    and projects every member's derived team BV, pairs, points, ranks and eligible
-   sponsor, matching, placement first-match and rank income using their saved Self BV
+   sponsor, matching, direct-sponsor first-match and rank income using their saved Self BV
    and current relationships. It flags differences from approved-order BV; it does
    not replace Self BV or replay historical rates and placements.
 3. Review all projections, wallet credits/debits and blockers with the accounting
@@ -84,10 +90,18 @@ rules to existing members, an active superadmin can:
 
 The preview itself applies no income/BV changes, but authenticated superadmin panel
 visits can separately generate due weekly payout reports and reserve funds (see below).
-The separate recalculation control adds no migration of its own. The weekly
-qualification/revision feature does add tables and prospective evidence capture;
-review the safety and deployment procedure in [DATABASE_CHANGES.sql](DATABASE_CHANGES.sql)
-before use.
+Version 1.8.64 adds `income_first_match_evidence`; install the additive table before
+starting new code. Existing first-match events are not rewritten or backfilled. In
+particular, old pending events lacking first-pair sponsor evidence are **held**, not
+paid or cancelled automatically. The plan page shows their count. The separate
+historical preview lists recorded evidence versus today's relationships; older unknown
+sponsors cannot be reconstructed from current data, so check external records first.
+Applying that explicitly confirmed **global** preview can adjust wallets and also
+recalculate sponsor income, BV, pairs, points and ranks. It replaces first-match state
+with the reviewed current projection, including observed or pending decisions, while
+retaining their prior values in the audit. It preserves original payout, commission and
+wallet records. Never apply it merely as an upgrade step. Review the backup, migration
+and rollback procedure in [DATABASE_CHANGES.sql](DATABASE_CHANGES.sql).
 
 ## Requirements
 
@@ -215,9 +229,10 @@ new code. If the weekly baseline has not already been captured, run
 writers remain stopped. The authenticated `install/upgrade.php` also performs this
 observation. Both paths are idempotent; neither creates a report or changes a payout,
 and neither backdates Self BV. Verify the application clock, `APP_TIMEZONE` and the
-saved observations before resuming workers. A direct 1.8.62 → 1.8.63 upgrade adds the
-`weekly_payout_statement_hides` table without rewriting financial data or requiring a
-new baseline if one is already captured. A superadmin
+saved observations before resuming workers. The 1.8.62 → 1.8.63 weekly upgrade added
+`weekly_payout_statement_hides` without rewriting financial data or requiring a new
+baseline if one is already captured. A direct 1.8.63 → 1.8.64 upgrade also adds the
+first-match evidence table; neither migration changes existing financial records. A superadmin
 panel visit can independently generate a due report after the upgrade. Older code
 does not honor hidden statements and must not run alongside this release. After an
 in-place regeneration, older application code cannot safely distinguish the historical
@@ -278,6 +293,24 @@ available wallet, before deductions and other payout checks. Earlier prerequisit
 for named funds and rank images are in [DATABASE_CHANGES_1.8.54.md](DATABASE_CHANGES_1.8.54.md).
 Existing installations also need the v1.8.57 reward-delivery migration and the
 v1.8.58 status-enum upgrade described above.
+
+## First-match income regression tests
+
+These destructive integration tests require PHP with PDO MySQL and a separate,
+empty `yash_test_*` database. Never run them against live data:
+
+```sh
+for scenario in tree historical pending first_match observed_first_match legacy_first_match first_match_storage; do
+  YASH_TEST_DB=yash_test_income YASH_TEST_ALLOW_RESET=1 php tests/income_rules_test.php "$scenario" || break
+done
+# Use a different disposable database for concurrency; every setup reseeds it.
+YASH_TEST_DB=yash_test_first_match_race YASH_TEST_ALLOW_RESET=1 node tests/first_match_concurrency.mjs
+```
+
+The historical scenarios explicitly apply reconciliations **only to the disposable
+DB**. For browser review and confirmation coverage, seed a separate disposable site
+and run `tests/income_recalculation_ui_test.mjs` with the same test DB and loopback
+site safety flags described below.
 
 ## Weekly payout regression tests
 

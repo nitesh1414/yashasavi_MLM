@@ -26,7 +26,7 @@ require __DIR__ . '/../includes/dash_header.php';
 <div class="stat-grid">
     <div class="stat-card"><div class="st-ico"><i class="fas fa-user-plus" aria-hidden="true"></i></div><div><span>Direct Sponsor Income</span><b><?= money($earn['sponsor']) ?></b></div></div>
     <div class="stat-card teal"><div class="st-ico"><i class="fas fa-code-branch" aria-hidden="true"></i></div><div><span>Matching Pair Income</span><b><?= money($earn['binary']) ?></b></div></div>
-    <div class="stat-card blue"><div class="st-ico"><i class="fas fa-balance-scale" aria-hidden="true"></i></div><div><span>Placement Child First-Match Bonus</span><b><?= money($earn['sponsor_matching']) ?></b></div></div>
+    <div class="stat-card blue"><div class="st-ico"><i class="fas fa-balance-scale" aria-hidden="true"></i></div><div><span>First-Match Bonus</span><b><?= money($earn['sponsor_matching']) ?></b></div></div>
     <div class="stat-card gold"><div class="st-ico"><i class="fas fa-medal" aria-hidden="true"></i></div><div><span>Rank Rewards (<?= number_format((float)$u['reward_points']) ?> P)</span><b><?= money($earn['rank']) ?></b></div></div>
 </div>
 
@@ -41,7 +41,8 @@ require __DIR__ . '/../includes/dash_header.php';
         </span>
     </div>
 
-    <p class="form-hint" style="margin:6px 0 10px">TDS <?= e(get_plan()['tds_percent']) ?>% + Admin <?= e(get_plan()['admin_charge_percent']) ?>% are deducted from the payout amount when a payout is generated — your <a href="wallet.php">wallet balance</a> is before deduction.</p>
+    <p class="form-hint" style="margin:6px 0 10px">First-match totals include retained legacy placement-only credits and any reviewed adjustments; see the <a href="plan.php">current plan</a> for today's rule.
+        TDS <?= e(get_plan()['tds_percent']) ?>% + Admin <?= e(get_plan()['admin_charge_percent']) ?>% are deducted from the payout amount when a payout is generated — your <a href="wallet.php">wallet balance</a> is before deduction.</p>
     <?php if (!$rows): ?>
         <div class="empty-state"><span class="es-ico">💰</span>No commissions yet. Commissions appear here when orders in your team are approved.</div>
     <?php else: ?>

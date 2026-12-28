@@ -6,7 +6,7 @@
  *  Binary tree (left / right placement) with:
  *   - One sponsor bonus per personally sponsored member completing joining BV
  *   - Matching income for EVERY eligible left/right BV pair
- *   - A first-match bonus for the matched member's immediate placement parent
+ *   - A first-match bonus when the immediate placement parent also sponsors the member
  *   - Points, rank rewards, wallet and payouts
  *
  *  Every amount/rate above is configurable from the Super Admin panel
@@ -619,7 +619,7 @@ function request_payout($userId, $amount)
         }
         $eligible = payout_eligible_amount($userId, null, true);
         if ($amount > $eligible) {
-            return [false, 'Amount exceeds your eligible payout income (' . money_txt($eligible) . '). Sponsor, matching, placement first-match and rank income are payable.'];
+            return [false, 'Amount exceeds your eligible payout income (' . money_txt($eligible) . '). Sponsor, matching, first-match and rank income are payable.'];
         }
         $available = weekly_available_wallet($u, true);
         if ($amount > $available) {
@@ -641,8 +641,8 @@ function request_payout($userId, $amount)
 
 /**
  * Amount currently eligible for payout: the three plan incomes —
- * Sponsor income, every eligible Matching Pair Income and the placement
- * parent's first-child-match bonus —
+ * Sponsor income, every eligible Matching Pair Income and first-match
+ * bonuses (including retained legacy credits) —
  * PLUS the Rank Rewards credited for rank achievements, minus payouts
  * already generated / paid. Car fund, award rewards and level income do
  * not exist. Manual entries are not added to a member's payout either.
