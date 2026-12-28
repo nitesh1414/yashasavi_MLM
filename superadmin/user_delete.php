@@ -54,6 +54,8 @@ $businessRecords = (int)q_val("SELECT COUNT(*) FROM commissions WHERE user_id = 
     + (int)q_val("SELECT COUNT(*) FROM payouts WHERE user_id = ?", [$id])
     + (int)q_val("SELECT COUNT(*) FROM payout_statement_rows WHERE user_id = ?", [$id])
     + (int)q_val("SELECT COUNT(*) FROM weekly_payout_qualifications WHERE user_id = ?", [$id])
+    + (int)q_val("SELECT COUNT(*) FROM weekly_payout_regeneration_qualifications WHERE user_id = ?", [$id])
+    + (int)q_val("SELECT COUNT(*) FROM weekly_payout_reservation_archive WHERE user_id = ?", [$id])
     + (int)q_val("SELECT COUNT(*) FROM weekly_payout_bv_baselines WHERE user_id = ? AND self_bv <> 0", [$id])
     + (int)q_val("SELECT COUNT(*) FROM bv_logs WHERE user_id = ?", [$id])
     + (int)q_val("SELECT COUNT(*) FROM points_logs WHERE user_id = ?", [$id]);
@@ -105,6 +107,8 @@ if (is_post()) {
                 + (int)q_val("SELECT COUNT(*) FROM payouts WHERE user_id = ?", [$id])
                 + (int)q_val("SELECT COUNT(*) FROM payout_statement_rows WHERE user_id = ?", [$id])
                 + (int)q_val("SELECT COUNT(*) FROM weekly_payout_qualifications WHERE user_id = ?", [$id])
+                + (int)q_val("SELECT COUNT(*) FROM weekly_payout_regeneration_qualifications WHERE user_id = ?", [$id])
+                + (int)q_val("SELECT COUNT(*) FROM weekly_payout_reservation_archive WHERE user_id = ?", [$id])
                 + (int)q_val("SELECT COUNT(*) FROM weekly_payout_bv_baselines WHERE user_id = ? AND self_bv <> 0", [$id])
                 + (int)q_val("SELECT COUNT(*) FROM bv_logs WHERE user_id = ?", [$id])
                 + (int)q_val("SELECT COUNT(*) FROM points_logs WHERE user_id = ?", [$id]);

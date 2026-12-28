@@ -24,19 +24,7 @@ $matchingState = $rulesReady ? q_row("SELECT processed_bv FROM income_matching_s
 $unmatchedLeft = $matchingState ? max(0, round((float)$u['left_bv'] - (float)$matchingState['processed_bv'], 2)) : null;
 $unmatchedRight = $matchingState ? max(0, round((float)$u['right_bv'] - (float)$matchingState['processed_bv'], 2)) : null;
 $announcements = q_all("SELECT * FROM announcements WHERE status='active' ORDER BY created_at DESC LIMIT 3");
-$latestStatement = q_row("SELECT s.*, r.payout_done, r.gross, r.tds, r.admin_charge, r.net, r.reason,
-                                 p.status AS payout_status, p.reject_reason AS payout_reason,
-                                 COALESCE(w.status,CASE WHEN successor.source_status IN ('unpaid','in_process','paid') THEN successor.source_status END) AS report_status,
-                                 wr.status AS reservation_status,
-                                 COALESCE(successor.statement_id,CASE WHEN period_run.status<>'legacy' AND period_run.statement_id<>s.id THEN period_run.statement_id END) AS superseded_by
-                          FROM payout_statement_rows r
-                          JOIN payout_statements s ON s.id = r.statement_id
-                          LEFT JOIN payouts p ON p.id = r.payout_id AND p.user_id = r.user_id
-                          LEFT JOIN weekly_payout_runs w ON w.statement_id=s.id
-                          LEFT JOIN weekly_payout_runs period_run ON period_run.period_end=s.period_date
-                          LEFT JOIN weekly_payout_generations successor ON successor.source_statement_id=s.id
-                          LEFT JOIN weekly_payout_reservations wr ON wr.payout_id=r.payout_id AND wr.user_id=r.user_id AND wr.statement_id=r.statement_id
-                          WHERE r.user_id = ? ORDER BY s.period_date DESC, s.id DESC LIMIT 1", [$u['id']]);
+$latestStatement = member_payout_statements($u['id'], 1)[0] ?? null;
 $recentTx = q_all("SELECT * FROM wallet_transactions WHERE user_id = ? ORDER BY id DESC LIMIT 6", [$u['id']]);
 $recentOrders = q_all("SELECT * FROM orders WHERE user_id = ? ORDER BY id DESC LIMIT 5", [$u['id']]);
 $package = member_joining_package($u, $plan);
@@ -301,10 +289,10 @@ require __DIR__ . '/../includes/dash_header.php';
             <div class="card-title"><i class="fas fa-file-alt" aria-hidden="true"></i> Latest Weekly Payout Statement
                 <span class="right"><a class="btn btn-primary btn-sm" href="receipt.php?statement=<?= (int)$latestStatement['id'] ?>">⬇ Download Receipt</a></span>
             </div>
-            <?php if ($latestStatement['superseded_by']): ?><p class="form-hint">This is a historical, superseded snapshot; its original payout status is retained.</p><?php endif; ?>
+            <?php if ($latestStatement['superseded_by'] || $latestStatement['history_id']): ?><p class="form-hint">This is an earlier historical snapshot; the linked payout status is retained.</p><?php endif; ?>
             <table class="kv-table" style="width:100%">
                 <tr><td>Week</td><td><b><?= payout_statement_week_label($latestStatement) ?></b></td></tr>
-                <tr><td>Generated</td><td><?= dmy($latestStatement['run_ts'], true) ?></td></tr>
+                <tr><td>Generated</td><td><?= dmy($latestStatement['display_run_ts'], true) ?></td></tr>
                 <tr><td>Payout amount (gross)</td><td><b><?= money($latestStatement['gross']) ?></b></td></tr>
                 <tr><td>TDS + Admin at generation<?= (int)$latestStatement['payout_done'] ? '' : ' (illustrative)' ?></td><td>− <?= money((float)$latestStatement['tds'] + (float)$latestStatement['admin_charge']) ?></td></tr>
                 <tr><td><b>Net at generation</b></td><td><b><?= money($latestStatement['net']) ?></b></td></tr>
@@ -321,9 +309,10 @@ require __DIR__ . '/../includes/dash_header.php';
 
         <div class="card">
             <div class="card-title"><i class="fas fa-university" aria-hidden="true"></i> Payout Status <a class="right" href="payout-balance.php">View all →</a></div>
-            <?php $payouts = q_all("SELECT p.*, wr.status AS reservation_status, w.status AS report_status FROM payouts p
+            <?php $payouts = q_all("SELECT p.*, COALESCE(wr.status,ar.status) AS reservation_status, w.status AS report_status FROM payouts p
                                    LEFT JOIN weekly_payout_reservations wr ON wr.payout_id=p.id
-                                   LEFT JOIN weekly_payout_runs w ON w.statement_id=wr.statement_id
+                                   LEFT JOIN weekly_payout_reservation_archive ar ON ar.payout_id=p.id
+                                   LEFT JOIN weekly_payout_runs w ON w.statement_id=COALESCE(wr.statement_id,ar.statement_id)
                                    WHERE p.user_id = ? ORDER BY p.id DESC LIMIT 4", [$u['id']]); ?>
             <?php if (!$payouts): ?>
                 <div class="empty-state"><span class="es-ico"><i class="fas fa-university" aria-hidden="true"></i></span>No payouts yet. Eligible payout income:

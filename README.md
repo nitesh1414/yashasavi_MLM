@@ -159,19 +159,27 @@ unpaid. Uploading new KYC documents returns verification to Pending. Deductions 
 recorded at generation; marking Paid records confirmation only and **does not send
 a bank transfer**. Arrange and verify transfers separately.
 
-**Regeneration:** On the current statement, a superadmin may explicitly regenerate
-an unpaid **or paid** completed week. The new snapshot is an **outstanding-only
-revision** at the original Saturday cutoff: unpaid reservations are released without
-a debit/refund, existing paid or held requests are subtracted, and only remaining
-eligible income is reserved. The original statement, paid records and audit trail
-remain accessible; superseded snapshots and exports are marked historical and are
-not new payment instructions. A member who qualified after that Saturday is still
-excluded from its revision. An In Process report must first be confirmed Paid or
-explicitly released. The release form requires acknowledgment that no external
-transfer was made for the released reservations; **check transfers before releasing
-or regenerating**. The application cannot detect or reverse an external transfer.
-Very old statements with non-Saturday cutoffs cannot be regenerated automatically;
-accounting must review their original dates and payments rather than guessing a week.
+**Regeneration:** An active superadmin may explicitly regenerate an unpaid **or paid**
+completed week. This updates the **same statement number and list entry** at the
+original Saturday cutoff; it does not create another Weekly Payout Statement. Unpaid
+reservations are released without a debit/refund, existing paid or held requests are
+subtracted, and only remaining eligible income is reserved. Previous contents, cutoff
+evidence, batch status, actors and each request's status at regeneration remain
+accessible under the statement's read-only **Regeneration history**, alongside its
+current payment status. Historical exports are marked as not payment instructions.
+Stale forms must be refreshed before further actions. Any
+separate revision statements created by older releases remain historical and are not
+merged or deleted.
+
+A member who qualified after that Saturday remains excluded from this week even when
+regenerated. An In Process report must first be confirmed Paid or explicitly released.
+The release form requires acknowledgment that no external transfer was made for the
+released reservations; **check transfers before releasing or regenerating**. The
+application cannot detect or reverse an external transfer. Very old statements with
+non-Saturday cutoffs cannot be regenerated automatically; accounting must review their
+original dates and payments rather than guessing a week. Regeneration also stops if
+any statement for that Saturday has an inconsistent payout link; accounting must
+reconcile the records first.
 
 Old legacy pending requests were already debited and are not converted to
 reservations or debited again. They remain individually managed. A legacy weekly
@@ -186,8 +194,11 @@ database while writers remain stopped. The authenticated `install/upgrade.php`
 performs the same observation. Both paths are idempotent; neither creates a report
 or changes a payout, and neither backdates Self BV. Verify the application clock,
 `APP_TIMEZONE` and the saved observations before resuming workers. A superadmin panel
-visit can then independently generate a due report. See the SQL file for the full
-backup, compatibility, rollback and accounting precautions.
+visit can then independently generate a due report. After an in-place regeneration,
+older application code cannot safely distinguish the historical rows from the current
+statement, even if all reservations have been settled; do not roll back by merely
+dropping the archive tables. See the SQL file for the full backup, compatibility,
+rollback and accounting precautions.
 
 ## Member dashboard milestones
 
@@ -252,16 +263,17 @@ never run them against a live database or reuse the test site for real users.
 ```sh
 for scenario in lifecycle scheduling auto_visit legacy upgrade reconciliation rollback multiweek \
   eligibility kyc storage cutoff plan_history baseline regeneration regeneration_legacy \
-  regeneration_rollback cutoff_settlement; do
+  regeneration_chain regeneration_rollback cutoff_settlement; do
   YASH_TEST_DB=yash_test_weekly YASH_TEST_ALLOW_RESET=1 php tests/weekly_payouts_test.php "$scenario" || break
 done
 YASH_TEST_DB=yash_test_weekly_race YASH_TEST_ALLOW_RESET=1 node tests/weekly_payouts_concurrency.mjs
 YASH_TEST_DB=yash_test_weekly_migration YASH_TEST_ALLOW_RESET=1 node tests/weekly_payouts_migration_test.mjs
 ```
 
-The migration test needs `mysql2` and executes the complete standalone SQL and
-baseline command twice. For the browser/upgrade test, configure a separate loopback
-site to use a fresh disposable DB with the default `Asia/Kolkata` timezone, then:
+The migration test needs `mysql2` and repeatedly executes the complete standalone SQL
+and baseline command, including a direct 1.8.61 upgrade. For the browser/upgrade test,
+configure a separate loopback site to use a fresh disposable DB with the default
+`Asia/Kolkata` timezone, then:
 
 ```sh
 YASH_TEST_DB=yash_test_weekly_ui YASH_TEST_ALLOW_RESET=1 php tests/seed_disposable.php
@@ -269,11 +281,11 @@ YASH_TEST_DB=yash_test_weekly_ui YASH_TEST_ALLOW_WRITES=1 \
   YASH_TEST_BASE_URL=http://127.0.0.1:8080 node tests/weekly_payouts_ui_test.mjs
 ```
 
-The browser test verifies a DB/site marker, temporarily drops the four new tables,
-runs the web upgrader, and exercises permissions, CSRF, statements, regeneration
-and actual test payments. It leaves its fixtures in the test DB. Browser dependencies
-and optional test credentials are described below. Do not run destructive suites in
-parallel against the same DB.
+The browser test verifies a DB/site marker, temporarily drops the eight evidence and
+history tables, runs the web upgrader, and exercises permissions, CSRF, statements,
+regeneration and actual test payments. It leaves its fixtures in the test DB. Browser
+dependencies and optional test credentials are described below. Do not run destructive
+suites in parallel against the same DB.
 
 ## Dashboard regression tests
 

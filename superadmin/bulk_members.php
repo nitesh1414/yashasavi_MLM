@@ -80,7 +80,9 @@ if (is_post()) {
                 foreach (['orders', 'order_items', 'commissions', 'wallet_transactions', 'payouts', 'payout_statements',
                           'payout_statement_rows', 'bv_logs', 'points_logs', 'income_sponsor_events', 'income_rank_events',
                           'income_recalc_runs', 'income_recalc_entries', 'weekly_payout_runs', 'weekly_payout_reservations',
-                          'weekly_payout_generations', 'weekly_payout_qualifications'] as $table) {
+                          'weekly_payout_generations', 'weekly_payout_qualifications', 'weekly_payout_regenerations',
+                          'weekly_payout_regeneration_rows', 'weekly_payout_regeneration_qualifications',
+                          'weekly_payout_reservation_archive'] as $table) {
                     if ((int)q_val("SELECT COUNT(*) FROM $table") > 0) {
                         throw new RuntimeException('Wipe is blocked because business or reconciliation history exists. No data was deleted.');
                     }

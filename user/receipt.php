@@ -9,23 +9,47 @@ if (!$st) {
     flash('error', 'Payout statement not found.');
     redirect('payout.php');
 }
-/* own statement row only */
+/* Own current row, or the most recent historical row if this member is no
+ * longer included after regeneration. Never expose another member's rows. */
 $mine = q_row(
     "SELECT r.*, p.status AS payout_status, p.paid_at AS payout_paid_at, p.reject_reason AS payout_reason,
-            COALESCE(w.status,CASE WHEN successor.source_status IN ('unpaid','in_process','paid') THEN successor.source_status END) AS report_status,
-            wr.status AS reservation_status
+            history.regeneration_id AS history_id, old.statement_json AS history_statement_json,
+            CASE WHEN history.row_id IS NOT NULL THEN
+                CASE WHEN old.previous_status IN ('unpaid','in_process','paid') THEN old.previous_status END
+              ELSE COALESCE(w.status,CASE WHEN successor.source_status IN ('unpaid','in_process','paid') THEN successor.source_status END) END AS report_status,
+            COALESCE(wr.status,ar.status) AS reservation_status
      FROM payout_statement_rows r
      LEFT JOIN payouts p ON p.id = r.payout_id AND p.user_id = r.user_id
      LEFT JOIN weekly_payout_runs w ON w.statement_id=r.statement_id
      LEFT JOIN weekly_payout_generations successor ON successor.source_statement_id=r.statement_id
+     LEFT JOIN weekly_payout_regeneration_rows history ON history.row_id=r.id
+     LEFT JOIN weekly_payout_regenerations old ON old.id=history.regeneration_id
      LEFT JOIN weekly_payout_reservations wr ON wr.payout_id=r.payout_id AND wr.user_id=r.user_id AND wr.statement_id=r.statement_id
-     WHERE r.statement_id = ? AND r.user_id = ?",
+     LEFT JOIN weekly_payout_reservation_archive ar ON ar.payout_id=r.payout_id AND ar.user_id=r.user_id AND ar.statement_id=r.statement_id
+     WHERE r.statement_id = ? AND r.user_id = ?
+     ORDER BY (history.row_id IS NULL) DESC,r.id DESC LIMIT 1",
     [$st['id'], $u['id']]
 );
 if (!$mine) {
     flash('error', 'This payout statement does not belong to your account.');
     redirect('payout.php');
 }
+$displayRunTs = $st['run_ts'];
+if ($mine['history_id']) {
+    $oldHeader = json_decode((string)$mine['history_statement_json'], true);
+    $displayRunTs = is_array($oldHeader) && weekly_valid_timestamp($oldHeader['run_ts'] ?? null) ? $oldHeader['run_ts'] : null;
+}
+$earlierPayouts = q_all("SELECT r.id,r.gross,r.tds,r.admin_charge,r.net,r.payout_done,r.reason,
+                               p.request_no,p.status AS payout_status,p.paid_at AS payout_paid_at,p.reject_reason AS payout_reason,
+                               CASE WHEN h.previous_status IN ('unpaid','in_process','paid') THEN h.previous_status END AS report_status,
+                               ar.status AS reservation_status,h.regenerated_at
+                        FROM weekly_payout_regeneration_rows link
+                        JOIN weekly_payout_regenerations h ON h.id=link.regeneration_id
+                        JOIN payout_statement_rows r ON r.id=link.row_id AND r.statement_id=h.statement_id
+                        JOIN payouts p ON p.id=r.payout_id AND p.user_id=r.user_id
+                        LEFT JOIN weekly_payout_reservation_archive ar ON ar.payout_id=p.id AND ar.regeneration_id=h.id
+                        WHERE r.statement_id=? AND r.user_id=? AND r.id<>?
+                        ORDER BY h.id DESC,r.id DESC", [$st['id'],$u['id'],$mine['id']]);
 $activeKey = 'payout';
 $pageTitle = 'Payout Receipt #' . (int)$st['id'];
 require __DIR__ . '/_nav.php';
@@ -54,12 +78,16 @@ require __DIR__ . '/../includes/dash_header.php';
         <div style="font-size:15px;font-weight:700;margin-top:6px;letter-spacing:.5px">WEEKLY PAYOUT STATEMENT</div>
         <div style="font-size:12.5px;color:var(--ink-soft);margin-top:4px">
             Week: <b><?= payout_statement_week_label($st) ?></b>
-            &nbsp;·&nbsp; Generated: <b><?= dmy($st['run_ts'], true) ?></b>
+            &nbsp;·&nbsp; Generated: <b><?= dmy($displayRunTs, true) ?></b>
             &nbsp;·&nbsp; Statement #<?= (int)$st['id'] ?>
             &nbsp;·&nbsp; Receipt of: <b><?= e($u['username']) ?></b>
         </div>
         <?php if ($st['superseded_by']): ?>
             <div><b>Historical / superseded statement. Your original payout status remains shown below.</b></div>
+        <?php elseif ($mine['history_id']): ?>
+            <div><b>Earlier historical payout on this statement; its current payout status remains shown below.</b></div>
+        <?php elseif ((int)$st['regeneration_count'] > 0): ?>
+            <div><b>This same statement was regenerated; earlier paid or held requests are not paid again.</b></div>
         <?php elseif ($st['source_statement_id']): ?>
             <div><b>Outstanding-only revision; earlier paid or held requests are not paid again.</b></div>
         <?php endif; ?>
@@ -97,6 +125,21 @@ require __DIR__ . '/../includes/dash_header.php';
         <?php endif; ?>
         <div style="margin-top:6px;font-size:13px">Amounts above are the statement snapshot. The status is current. Marking paid records payment; it does not itself send a bank transfer.</div>
     </div>
+
+    <?php if ($earlierPayouts): ?>
+    <div style="margin-top:20px">
+        <b>Earlier payouts on this same statement</b>
+        <p class="form-hint">Historical requests are retained below; they are not new payments.</p>
+        <div class="table-wrap"><table class="table">
+            <tr><th>Request</th><th>Gross</th><th>Net</th><th>Current status</th><th>Paid on</th></tr>
+            <?php foreach ($earlierPayouts as $past): ?>
+            <tr><td><?= e($past['request_no']) ?></td><td><?= money($past['gross']) ?></td><td><?= money($past['net']) ?></td>
+                <td><?php [$label,$style] = payout_statement_status($past); ?><?= badge($label,$style) ?></td>
+                <td><?= $past['payout_paid_at'] ? e(dmy($past['payout_paid_at'], true)) : '—' ?></td></tr>
+            <?php endforeach; ?>
+        </table></div>
+    </div>
+    <?php endif; ?>
 
     <div class="receipt-signatures" style="display:flex;justify-content:space-between;align-items:flex-end;margin-top:46px">
         <div style="font-size:12px;color:var(--ink-soft)">Computer generated receipt — no signature required.</div>

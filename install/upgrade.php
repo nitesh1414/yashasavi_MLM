@@ -141,6 +141,8 @@ function ug_needs_upgrade($pdo)
     foreach (['income_matching_state', 'income_sponsor_events', 'income_rank_events', 'income_recalc_runs', 'income_recalc_entries',
               'weekly_payout_runs', 'weekly_payout_reservations', 'weekly_payout_bv_baselines',
               'weekly_payout_plan_history', 'weekly_payout_generations', 'weekly_payout_qualifications',
+              'weekly_payout_regenerations', 'weekly_payout_regeneration_rows',
+              'weekly_payout_regeneration_qualifications', 'weekly_payout_reservation_archive',
               'dashboard_milestones', 'reward_delivery_events', 'reward_delivery_status'] as $table) {
         if (!ug_table_exists($table)) { return true; }
     }

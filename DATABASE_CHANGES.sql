@@ -1,5 +1,5 @@
 -- ===========================================================================
--- DATABASE CHANGES & DEPLOYMENT NOTES: 1.8.61 WEEKLY QUALIFICATION / REVISIONS
+-- DATABASE CHANGES & DEPLOYMENT NOTES: 1.8.62 SAME-STATEMENT WEEKLY REGENERATION
 -- Includes the 1.8.51 weekly payout and 1.8.50 income-rule foundations.
 -- Single developer handoff for all database changes in this release.
 -- ===========================================================================
@@ -18,15 +18,16 @@
 --    writers. The baseline apply locks entire input ranges and can take a long
 --    time on a large network; allow for database timeouts and capacity.
 -- 3. Select the intended database explicitly, check table engines, and execute
---    the eleven CREATE statements and the coordination-row INSERT below. They are
---    additive and idempotent; MySQL DDL autocommits. Existing tables with these names must be checked against
---    the definitions below: IF NOT EXISTS will not repair an incompatible one.
+--    the fifteen CREATE statements and the coordination-row INSERT below. They
+--    are additive and idempotent; MySQL DDL autocommits. Existing tables with
+--    these names must be checked against the definitions below: IF NOT EXISTS
+--    will not repair an incompatible one.
 --    All of these plus settings, admins, plan_settings, ranks, users, orders,
 --    commissions, wallet_transactions, payouts, payout_statements,
 --    payout_statement_rows, bv_logs and points_logs must use InnoDB; relevant
---    operations fail closed if required tables are missing or non-transactional. The income preview also
---    checks the installed decimal widths and signed columns required for
---    corrections, including narrower schemas from older deployments.
+--    operations fail closed if required tables are missing or non-transactional.
+--    The income preview also checks the installed decimal widths and signed
+--    columns required for corrections, including narrower older schemas.
 -- 4. Deploy all application files together, clear PHP/opcode and worker caches,
 --    and keep writers paused. Do NOT run the generic installer/fresh seed.
 --    The generic /install/upgrade.php can create missing tables but also offers
@@ -72,13 +73,14 @@
 --    balances, income, points, payout eligibility and both ledgers before
 --    resuming writers. A stale preview or a DB error applies nothing.
 --
--- WEEKLY PAYOUT DEPLOYMENT (1.8.61; builds on 1.8.51)
+-- WEEKLY PAYOUT DEPLOYMENT (1.8.62; builds on 1.8.61 and 1.8.51)
 -- - Stop cron and ALL old application/integration writers before deployment.
---   Old code does not know about reservations, cutoff eligibility or revisions
---   and must not run concurrently with this release. Create the weekly InnoDB
---   tables below, including the four 1.8.61 evidence/revision tables, even on
---   an already-reconciled database. Do not modify old payout or statement rows.
---   Check table definitions and transactional engines on staging first.
+--   Even 1.8.61 code cannot distinguish the same-statement archived rows and
+--   reservations and must not run concurrently with this release. Create all
+--   weekly InnoDB tables below, including the four 1.8.61 evidence tables and
+--   four 1.8.62 regeneration/archive tables, even on an already-reconciled DB.
+--   The additive upgrade does not rewrite existing payouts or statements. Check
+--   table definitions and transactional engines on staging first.
 -- - At each Saturday 23:59:59 in APP_TIMEZONE a member must have a dated Self
 --   BV observation proving either at least 3,000 BV or a green ID under the
 --   green threshold known for that cutoff. Manual activation is NOT proof.
@@ -109,21 +111,26 @@
 --   batch rechecks current eligibility, minimum, cutoff entitlement, verified
 --   KYC and unchanged bank details; each eligible gross is debited once, and
 --   members who no longer qualify are released without a debit/refund and stay
---   unpaid. Members who become eligible after generation join a later report,
---   not the existing batch. Re-uploaded KYC documents become Pending atomically;
---   administrators must refresh stale KYC reviews. TDS/admin amounts are fixed
---   at generation. Blocked/released income carries forward. Report totals are
+--   unpaid. Members qualifying only after a cutoff can join a later report,
+--   not the closed Saturday even if it is regenerated. Re-uploaded KYC
+--   documents become Pending atomically; administrators must refresh stale KYC
+--   reviews. TDS/admin amounts are fixed at generation. Blocked/released income
+--   carries forward. Report totals are
 --   generation snapshots, not paid totals.
 --   Paid records the administrator's confirmation; it does NOT transfer funds.
 --   Review current eligibility/bank details when arranging payment separately;
 --   the app cannot verify an external bank transfer or reverse one.
--- - A superadmin can regenerate an unpaid or paid current statement as a new
---   OUTSTANDING-ONLY revision. It releases unpaid reservations without debit
---   or refund, keeps paid and legacy held requests, and subtracts all paid/held
---   amounts across weeks. Original statement rows and payment records remain;
---   the source status, batch timestamps, actor, qualification evidence and new
---   revision link are retained for audit. Superseded snapshots are historical,
---   not instructions to pay again. An In Process report cannot be regenerated:
+-- - A superadmin may regenerate an unpaid or paid current statement IN PLACE.
+--   Its ID and Weekly Payout Statements list entry stay the same. Only the
+--   outstanding cutoff-qualified amounts are rebuilt. Unpaid reservations are
+--   released without debit/refund; paid and legacy held requests are retained
+--   and subtracted across weeks. Before replacement, the old header, row links,
+--   cutoff evidence, batch state/timestamps, actors and each linked request's
+--   status at regeneration are retained through the four audit/archive tables.
+--   Historical snapshots and exports are not payment instructions. Stale forms
+--   are rejected using the statement generation token.
+--   Separate revisions created by older releases remain historical; this upgrade
+--   neither merges nor deletes them. An In Process report cannot be regenerated:
 --   first verify external transfers and mark Paid or explicitly release holds.
 --   Regeneration does not reverse or initiate any external bank transfer. Review
 --   the report and ALL external transfers before releasing or regenerating it.
@@ -131,6 +138,9 @@
 --   for those reservations, including when JavaScript is disabled. Very old
 --   statements with non-Saturday cutoffs cannot be regenerated automatically;
 --   accounting must review their original dates and payments, not guess a week.
+--   Regeneration also stops if any statement for that Saturday has a missing,
+--   mismatched or otherwise inconsistent payout link; accounting must reconcile
+--   those records before attempting to rebuild the report.
 -- - Legacy report/manual pending requests were ALREADY debited and must only
 --   be processed individually; never create reservations for or refund them
 --   twice. A legacy weekly hold may be marked paid only when its Saturday
@@ -140,10 +150,14 @@
 --   release a new unpaid report's remaining reservations, with actor, reason
 --   and timestamp recorded; this is not a refund or payment.
 -- - NEVER roll back application code while new weekly reservations are active:
---   older code would spend reserved funds or refund money never debited.
---   Stop jobs and writers, explicitly settle/release every reservation under
---   accounting supervision, and verify all records before any rollback. A
---   rollback to pre-1.8.50 code has additional signed-ledger constraints below.
+--   older code would spend reserved funds or refund money never debited. Even
+--   after reservations are settled/released, code older than 1.8.62 must not
+--   run on a database with in-place regeneration history: it cannot distinguish
+--   historical rows from current payment instructions. Stop all writers and
+--   arrange an accounting-reviewed, transaction-consistent restoration or data
+--   transition that includes every subsequent payment and ledger entry. Do not
+--   drop the audit tables or delete historical rows as a shortcut. A rollback to
+--   pre-1.8.50 code also has the signed-ledger constraints below.
 --
 -- CALCULATION / ACCOUNTING MODEL
 -- - Saved users.self_bv is the authoritative input; it is NEVER overwritten
@@ -229,7 +243,8 @@
 --   YASH_TEST_DB=yash_test_weekly YASH_TEST_ALLOW_RESET=1 php tests/weekly_payouts_test.php lifecycle
 -- Repeat for scheduling, auto_visit, legacy, upgrade, reconciliation, rollback,
 -- multiweek, eligibility, kyc, storage, cutoff, plan_history, baseline,
--- regeneration, regeneration_legacy, regeneration_rollback and cutoff_settlement.
+-- regeneration, regeneration_legacy, regeneration_chain, regeneration_rollback
+-- and cutoff_settlement.
 -- With Node.js and PHP CLI + PDO MySQL installed:
 --   YASH_TEST_DB=yash_test_weekly_race YASH_TEST_ALLOW_RESET=1 node tests/weekly_payouts_concurrency.mjs
 --   YASH_TEST_DB=yash_test_weekly_migration YASH_TEST_ALLOW_RESET=1 node tests/weekly_payouts_migration_test.mjs
@@ -368,6 +383,63 @@ CREATE TABLE IF NOT EXISTS weekly_payout_qualifications (
     qualification_rule VARCHAR(20) NOT NULL,
     PRIMARY KEY (statement_id, user_id),
     INDEX idx_weekly_qualification_user (user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 1.8.62: same-statement regeneration audit and archived reservations.
+CREATE TABLE IF NOT EXISTS weekly_payout_regenerations (
+    id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    statement_id INT UNSIGNED NOT NULL,
+    previous_token INT UNSIGNED NOT NULL DEFAULT 0,
+    regenerated_at DATETIME NOT NULL,
+    regenerated_by INT UNSIGNED NOT NULL,
+    previous_status VARCHAR(20) NOT NULL,
+    statement_json LONGTEXT NOT NULL,
+    run_json LONGTEXT NULL,
+    generation_json LONGTEXT NULL,
+    released_count INT UNSIGNED NOT NULL DEFAULT 0,
+    UNIQUE KEY uq_weekly_regen_previous (statement_id, previous_token),
+    INDEX idx_weekly_regen_statement (statement_id, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS weekly_payout_regeneration_rows (
+    row_id INT UNSIGNED NOT NULL PRIMARY KEY,
+    regeneration_id INT UNSIGNED NOT NULL,
+    payout_status_at_regen ENUM('pending','paid','rejected') NULL,
+    payout_paid_at_regen DATETIME NULL,
+    payout_processed_by_regen INT UNSIGNED NULL,
+    payout_reason_at_regen VARCHAR(255) NULL,
+    INDEX idx_weekly_regen_rows (regeneration_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS weekly_payout_regeneration_qualifications (
+    regeneration_id INT UNSIGNED NOT NULL,
+    statement_id INT UNSIGNED NOT NULL,
+    user_id INT UNSIGNED NOT NULL,
+    self_bv DECIMAL(14,2) NOT NULL,
+    observed_at DATETIME NOT NULL,
+    observation_source VARCHAR(40) NOT NULL,
+    bv_log_id INT UNSIGNED NULL,
+    green_threshold DECIMAL(12,2) NULL,
+    threshold_source VARCHAR(60) NOT NULL,
+    qualification_rule VARCHAR(20) NOT NULL,
+    PRIMARY KEY (regeneration_id, user_id),
+    INDEX idx_weekly_regen_qualification_user (user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS weekly_payout_reservation_archive (
+    payout_id INT UNSIGNED NOT NULL PRIMARY KEY,
+    regeneration_id INT UNSIGNED NOT NULL,
+    statement_id INT UNSIGNED NOT NULL,
+    user_id INT UNSIGNED NOT NULL,
+    amount DECIMAL(12,2) NOT NULL,
+    status ENUM('paid','released') NOT NULL,
+    prior_reservation_status ENUM('reserved','paid','released') NOT NULL,
+    prior_payout_status ENUM('pending','paid','rejected') NOT NULL,
+    created_at DATETIME NOT NULL,
+    settled_at DATETIME NULL,
+    INDEX idx_weekly_archive_regeneration (regeneration_id),
+    INDEX idx_weekly_archive_user (user_id),
+    INDEX idx_weekly_archive_statement (statement_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- Permanent mutex; this does NOT enable income rules or recalculate anything.

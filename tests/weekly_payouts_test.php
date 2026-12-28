@@ -5,7 +5,7 @@
  * YASH_TEST_DB=yash_test_weekly YASH_TEST_ALLOW_RESET=1 php tests/weekly_payouts_test.php lifecycle
  * Repeat for scheduling, auto_visit, legacy, upgrade, reconciliation, rollback,
  * multiweek, eligibility, kyc, storage, cutoff, plan_history, baseline,
- * regeneration, regeneration_legacy, regeneration_rollback, and cutoff_settlement.
+ * regeneration, regeneration_legacy, regeneration_chain, regeneration_rollback, and cutoff_settlement.
  * Each scenario drops and reseeds all application tables in its test database.
  */
 define('YASH_CLI', true);
@@ -22,7 +22,8 @@ require __DIR__ . '/../includes/kyc.php';
 require __DIR__ . '/../install/seed.php';
 $scenario = defined('WEEKLY_TEST_SCENARIO') ? WEEKLY_TEST_SCENARIO : ($argv[1] ?? '');
 $scenarios = ['lifecycle', 'scheduling', 'auto_visit', 'legacy', 'upgrade', 'reconciliation', 'rollback', 'multiweek',
-    'eligibility', 'kyc', 'storage', 'cutoff', 'plan_history', 'baseline', 'regeneration', 'regeneration_legacy', 'regeneration_rollback', 'cutoff_settlement'];
+    'eligibility', 'kyc', 'storage', 'cutoff', 'plan_history', 'baseline', 'regeneration', 'regeneration_legacy',
+    'regeneration_chain', 'regeneration_rollback', 'cutoff_settlement'];
 if (!in_array($scenario, $scenarios, true)) {
     fwrite(STDERR, 'Choose a scenario: ' . implode(', ', $scenarios) . "\n"); exit(1);
 }
@@ -299,7 +300,8 @@ if ($scenario === 'upgrade') {
     $payoutHash = w_digest('SELECT * FROM payouts ORDER BY id');
     $statementHash = w_digest('SELECT * FROM payout_statements ORDER BY id');
     $rowHash = w_digest('SELECT * FROM payout_statement_rows ORDER BY id');
-    foreach (['weekly_payout_qualifications','weekly_payout_generations','weekly_payout_plan_history',
+    foreach (['weekly_payout_reservation_archive','weekly_payout_regeneration_qualifications','weekly_payout_regeneration_rows','weekly_payout_regenerations',
+              'weekly_payout_qualifications','weekly_payout_generations','weekly_payout_plan_history',
               'weekly_payout_bv_baselines','weekly_payout_reservations','weekly_payout_runs'] as $table) {
         db()->exec('DROP TABLE ' . $table);
     }
@@ -308,8 +310,8 @@ if ($scenario === 'upgrade') {
     w_check($failed, 'missing reservation storage fails closed');
     w_eq(q_val('SELECT wallet_balance FROM users WHERE id=1'), 400, 'missing storage cannot cause a partial debit');
     $sql = file_get_contents(__DIR__ . '/../DATABASE_CHANGES.sql');
-    preg_match_all('/CREATE TABLE IF NOT EXISTS (?:weekly_payout_runs|weekly_payout_reservations|weekly_payout_bv_baselines|weekly_payout_plan_history|weekly_payout_generations|weekly_payout_qualifications)\s*\(.*?\) ENGINE=InnoDB[^;]*;/s', $sql, $matches);
-    w_eq(count($matches[0]), 6, 'deployment SQL defines both existing weekly and four new evidence/revision tables');
+    preg_match_all('/CREATE TABLE IF NOT EXISTS (?:weekly_payout_runs|weekly_payout_reservations|weekly_payout_bv_baselines|weekly_payout_plan_history|weekly_payout_generations|weekly_payout_qualifications|weekly_payout_regenerations|weekly_payout_regeneration_rows|weekly_payout_regeneration_qualifications|weekly_payout_reservation_archive)\s*\(.*?\) ENGINE=InnoDB[^;]*;/s', $sql, $matches);
+    w_eq(count($matches[0]), 10, 'deployment SQL defines weekly storage, evidence and in-place history tables');
     foreach ([1, 2] as $attempt) { foreach ($matches[0] as $ddl) { db()->exec($ddl); } }
     w_eq(w_digest('SELECT * FROM payouts ORDER BY id'), $payoutHash, 'additive migration preserves legacy payout records');
     w_eq(w_digest('SELECT * FROM payout_statements ORDER BY id'), $statementHash, 'additive migration preserves legacy statement headers');
@@ -473,6 +475,14 @@ if ($scenario === 'storage') {
     catch (RuntimeException $ex) { w_check(strpos($ex->getMessage(), 'InnoDB') !== false, 'nontransactional reservation storage is refused'); }
     w_eq(q_val('SELECT wallet_balance FROM users WHERE id=1'), 0, 'storage failure does not change the wallet');
     db()->exec('ALTER TABLE weekly_payout_reservations ENGINE=InnoDB');
+    db()->exec('ALTER TABLE weekly_payout_reservation_archive ENGINE=MyISAM');
+    try { debit_wallet(1, 1, 'admin', null, 'Test'); w_check(false, 'nontransactional archive storage must fail'); }
+    catch (RuntimeException $ex) { w_check(strpos($ex->getMessage(), 'weekly_payout_reservation_archive') !== false, 'nontransactional history archive is refused'); }
+    db()->exec('ALTER TABLE weekly_payout_reservation_archive ENGINE=InnoDB');
+    db()->exec('DROP TABLE weekly_payout_regeneration_rows');
+    try { debit_wallet(1, 1, 'admin', null, 'Test'); w_check(false, 'missing audit storage must fail'); }
+    catch (RuntimeException $ex) { w_check(strpos($ex->getMessage(), 'weekly_payout_regeneration_rows') !== false, 'missing regeneration audit storage is refused'); }
+    w_eq(q_val('SELECT wallet_balance FROM users WHERE id=1'), 0, 'missing or nontransactional history cannot cause a partial debit');
 }
 
 if ($scenario === 'cutoff') {
@@ -579,52 +589,88 @@ if ($scenario === 'regeneration') {
     [$sat,$old,$within,$newWeek] = w_dates();
     $b = w_member('Regeneration KYC'); w_bank(1); w_bank($b);
     w_earning(1,'binary',1000,$old); w_earning($b,'binary',1000,$old);
-    [$ok,$ts,$first] = generate_payout_report($sat); $one = $first['statement_id'];
-    $header = w_digest('SELECT * FROM payout_statements WHERE id=' . (int)$one);
-    $rows = w_digest('SELECT * FROM payout_statement_rows WHERE statement_id=' . (int)$one . ' ORDER BY id');
+    [$ok,$ts,$first] = generate_payout_report($sat); $sid = $first['statement_id'];
+    $header = q_row('SELECT * FROM payout_statements WHERE id=?',[$sid]);
+    $rows = w_digest('SELECT * FROM payout_statement_rows WHERE statement_id=' . (int)$sid . ' ORDER BY id');
     $ledger = w_digest('SELECT * FROM wallet_transactions ORDER BY id');
-    w_check(!regenerate_weekly_payout_report($one,2)[0], 'non-superadmin cannot regenerate a statement');
+    $firstPayout = w_row($sid,1)['payout_id'];
+    w_check(!regenerate_weekly_payout_report($sid,2,0)[0], 'non-superadmin cannot regenerate a statement');
     q("UPDATE admins SET status='blocked' WHERE id=1");
-    w_check(!regenerate_weekly_payout_report($one,1)[0], 'blocked superadmin cannot regenerate');
+    w_check(!regenerate_weekly_payout_report($sid,1,0)[0], 'blocked superadmin cannot regenerate');
     q("UPDATE admins SET status='active' WHERE id=1");
     q("UPDATE users SET kyc_status='pending' WHERE id=?",[$b]);
-    [$ok,$message,$second] = regenerate_weekly_payout_report($one,1); $two = $second['statement_id'];
-    w_check($ok && $two !== $one && $second['released'] === 2, 'unpaid regeneration atomically releases old reservations and creates a new snapshot');
-    w_eq(w_digest('SELECT * FROM payout_statements WHERE id=' . (int)$one),$header,'original header is retained exactly');
-    w_eq(w_digest('SELECT * FROM payout_statement_rows WHERE statement_id=' . (int)$one . ' ORDER BY id'),$rows,'original member snapshots are retained exactly');
+    [$ok,$message,$second] = regenerate_weekly_payout_report($sid,1,0); $token1 = $second['generation_token'];
+    w_check($ok && $second['statement_id'] === $sid && $second['released'] === 2,
+        'unpaid regeneration updates the same statement and releases old reservations');
+    w_eq(q_val('SELECT COUNT(*) FROM payout_statements WHERE period_date=?',[$sat]),1,'regeneration never creates another Weekly Payout Statement');
+    $history = q_row('SELECT * FROM weekly_payout_regenerations WHERE id=?',[$token1]);
+    w_check($history && json_decode($history['statement_json'],true) == $header && (int)$history['regenerated_by'] === 1,
+        'the complete original header and regeneration actor remain in audit history');
+    w_eq(w_digest('SELECT r.* FROM payout_statement_rows r JOIN weekly_payout_regeneration_rows h ON h.row_id=r.id WHERE h.regeneration_id='.(int)$token1.' ORDER BY r.id'),
+        $rows,'the original member rows remain unchanged and linked to the audit');
+    w_eq(q_val('SELECT COUNT(*) FROM weekly_payout_regeneration_qualifications WHERE regeneration_id=?',[$token1]),2,'original cutoff qualification evidence is retained');
+    w_eq(q_val("SELECT COUNT(*) FROM weekly_payout_reservation_archive WHERE regeneration_id=? AND status='released' AND prior_reservation_status='reserved'",[$token1]),2,
+        'old reservations retain their prior and released state in the archive');
+    $priorRows = payout_statement_history_rows($token1);
+    w_check(count($priorRows) === 2 && $priorRows[0]['payout_status_at_regen'] === 'pending'
+        && $priorRows[0]['prior_reservation_status'] === 'reserved' && $priorRows[0]['payout_status'] === 'rejected',
+        'history distinguishes the original pending request from the released current status');
     w_eq(w_digest('SELECT * FROM wallet_transactions ORDER BY id'),$ledger,'regeneration neither debits nor refunds wallets');
-    w_eq(q_val("SELECT COUNT(*) FROM weekly_payout_reservations WHERE statement_id=? AND status='released'",[$one]),2,'old reservations are released with history');
-    w_check($second['created'] === 1 && $second['blocked'] === 1 && strpos(w_row($two,$b)['reason'],'KYC') !== false,
+    w_check($second['created'] === 1 && $second['blocked'] === 1 && strpos(w_row($sid,$b)['reason'],'KYC') !== false,
         'current KYC is rechecked rather than blindly carrying an old reservation forward');
-    w_check(!regenerate_weekly_payout_report($one,1)[0] && !process_weekly_payout_report($one,'paid',1)[0], 'stale original cannot be regenerated or settled');
-    w_check(process_weekly_payout_report($two,'in_process',1)[0], 'the new report can enter In Process');
-    w_check(!regenerate_weekly_payout_report($two,1)[0], 'in-process reports cannot be regenerated while external payment may be pending');
-    w_check(process_weekly_payout_report($two,'release',1)[0], 'superadmin can explicitly release after checking external payment');
-    [$ok,$message,$third] = regenerate_weekly_payout_report($two,1); $three = $third['statement_id'];
-    w_check($ok && $third['created'] === 1 && $third['blocked'] === 1, 'released report can be regenerated safely');
-    $paidId = w_row($three,1)['payout_id'];
-    w_check(process_weekly_payout_report($three,'paid',1)[0], 'a qualified original payout is recorded');
+    w_check(!regenerate_weekly_payout_report($sid,1,0)[0] && !process_weekly_payout_report($sid,'paid',1,0)[0],
+        'a stale regeneration or Paid action cannot process the changed statement');
+    w_check(!process_payout($firstPayout,'reject',1)[0], 'an archived weekly reservation cannot be individually refunded');
+    w_check(process_weekly_payout_report($sid,'in_process',1,$token1)[0], 'the refreshed report can enter In Process');
+    w_check(!regenerate_weekly_payout_report($sid,1,$token1)[0], 'in-process reports cannot be regenerated while external payment may be pending');
+    w_check(process_weekly_payout_report($sid,'release',1,$token1)[0], 'superadmin can explicitly release after checking external payment');
+    [$ok,$message,$third] = regenerate_weekly_payout_report($sid,1,$token1); $token2 = $third['generation_token'];
+    w_check($ok && $third['statement_id'] === $sid && $third['created'] === 1 && $third['blocked'] === 1,
+        'a released report is regenerated safely using the same id');
+    $paidId = w_row($sid,1)['payout_id'];
+    w_check(process_weekly_payout_report($sid,'paid',1,$token2)[0], 'a qualified original payout is recorded');
     $paidHash = w_digest('SELECT * FROM payouts WHERE id=' . (int)$paidId);
     $paidLedger = w_digest('SELECT * FROM wallet_transactions WHERE ref_type=\'payout\' AND ref_id=' . (int)$paidId);
     w_earning(1,'binary',700,$old); w_earning(1,'binary',500,$newWeek); w_bank($b);
-    [$ok,$message,$fourth] = regenerate_weekly_payout_report($three,1); $four = $fourth['statement_id'];
-    w_check($ok && $fourth['created'] === 2 && $fourth['total'] == 1700, 'paid report regeneration reserves only newly available cutoff income');
-    w_eq(w_row($four,1)['gross'],700,'already paid 1,000 and next-week income are excluded from the new amount');
-    w_eq(w_row($four,$b)['gross'],1000,'previously KYC-blocked cutoff income can now be reserved');
+    [$ok,$message,$fourth] = regenerate_weekly_payout_report($sid,1,$token2); $token3 = $fourth['generation_token'];
+    w_check($ok && $fourth['statement_id'] === $sid && $fourth['created'] === 2 && $fourth['total'] == 1700,
+        'paid regeneration changes the same report and reserves only newly available cutoff income');
+    w_eq(w_row($sid,1)['gross'],700,'already paid 1,000 and next-week income are excluded from the current amount');
+    w_eq(w_row($sid,$b)['gross'],1000,'previously KYC-blocked cutoff income can now be reserved');
     w_eq(w_digest('SELECT * FROM payouts WHERE id=' . (int)$paidId),$paidHash,'original paid payout is not rewritten');
     w_eq(w_digest('SELECT * FROM wallet_transactions WHERE ref_type=\'payout\' AND ref_id=' . (int)$paidId),$paidLedger,'original paid debit is not rewritten');
-    $history = q_row('SELECT * FROM weekly_payout_generations WHERE statement_id=?',[$four]);
-    $oldRun = json_decode($history['source_run_json'],true);
-    w_check((int)$history['source_statement_id'] === (int)$three && $history['source_status'] === 'paid'
-        && (int)$history['generated_by'] === 1 && $oldRun['paid_at'] && (int)$oldRun['paid_by'] === 1,
-        'revision audit retains source, paid timestamp, payer and regeneration actor');
-    w_check(process_weekly_payout_report($four,'paid',1)[0], 'additional reservations can be settled once');
-    w_eq(q_val('SELECT wallet_balance FROM users WHERE id=1'),500,'future-week income is not debited by an old-week revision');
-    w_eq(q_val('SELECT total_withdrawn FROM users WHERE id=1'),1700,'paid gross is counted exactly once across revisions');
+    $history = q_row('SELECT * FROM weekly_payout_regenerations WHERE id=?',[$token3]);
+    $oldRun = json_decode($history['run_json'],true);
+    w_check((int)$history['statement_id'] === (int)$sid && $history['previous_status'] === 'paid'
+        && (int)$history['regenerated_by'] === 1 && $oldRun['paid_at'] && (int)$oldRun['paid_by'] === 1,
+        'in-place audit retains prior status, paid timestamp, payer and regeneration actor');
+    $paidHistoryRows = payout_statement_history_rows($token3); $priorPaid = null;
+    foreach ($paidHistoryRows as $historyRow) { if ((int)$historyRow['payout_id'] === (int)$paidId) { $priorPaid = $historyRow; break; } }
+    w_check(count($paidHistoryRows) === 2 && q_val('SELECT status FROM weekly_payout_reservation_archive WHERE payout_id=?',[$paidId]) === 'paid'
+        && $priorPaid && $priorPaid['payout_status_at_regen'] === 'paid' && $priorPaid['payout_paid_at_regen']
+        && (int)$priorPaid['payout_processed_by_regen'] === 1,
+        'previous rows, paid reservation and original paid metadata remain accessible in the audit');
+    $entry = null;
+    foreach (payout_entitlement_ledger(1)['rows'] as $item) { if ($item['id'] === (int)$paidId) { $entry = $item; break; } }
+    w_check($entry && strpos($entry['desc'],'WEEKLY PAYOUT') !== false && strpos($entry['desc'],'Paid') !== false && $entry['dr'] === 1000.0,
+        'the member entitlement ledger still identifies an archived payment as a paid weekly payout once');
+    $memberStatements = member_payout_statements(1);
+    w_check(count(array_filter($memberStatements,function ($r) use ($sid) { return (int)$r['id'] === (int)$sid; })) === 1,
+        'a member sees only one Weekly Payout Statement for the refreshed report');
+    w_check(process_weekly_payout_report($sid,'paid',1,$token3)[0], 'additional reservations can be settled once');
+    w_eq(q_val('SELECT wallet_balance FROM users WHERE id=1'),500,'future-week income is not debited by an old-week regeneration');
+    w_eq(q_val('SELECT total_withdrawn FROM users WHERE id=1'),1700,'paid gross is counted exactly once across regenerations');
     w_eq(q_val('SELECT COUNT(*) FROM wallet_transactions WHERE ref_type=\'payout\' AND type=\'debit\' AND user_id=1'),2,'one debit exists for each distinct paid request');
-    [$again,$msg,$fifth] = regenerate_weekly_payout_report($four,1);
-    w_check($again && $fifth['created'] === 0 && $fifth['total'] == 0, 'repeated paid regeneration cannot duplicate consumed income');
-    w_check(!regenerate_weekly_payout_report($four,1)[0], 'a repeated submission of the same source is refused');
+    [$again,$msg,$fifth] = regenerate_weekly_payout_report($sid,1,$token3); $token4 = $fifth['generation_token'];
+    w_check($again && $fifth['statement_id'] === $sid && $fifth['created'] === 0 && $fifth['total'] == 0,
+        'repeated paid regeneration cannot duplicate consumed income or create another statement');
+    $memberStatements = member_payout_statements(1);
+    w_check(count($memberStatements) === 1 && $memberStatements[0]['history_id'] && $memberStatements[0]['payout_status'] === 'paid',
+        'if no current amount remains, the member can still see their earlier paid history');
+    w_check(!regenerate_weekly_payout_report($sid,1,$token3)[0] && !process_weekly_payout_report($sid,'paid',1,$token3)[0],
+        'duplicate submissions from the previous contents are refused');
+    w_check(regenerate_weekly_payout_report($sid,1,$token4)[0] && (int)q_val('SELECT COUNT(*) FROM payout_statements WHERE period_date=?',[$sat]) === 1,
+        'a deliberately confirmed fresh retry still updates the same statement');
 }
 
 if ($scenario === 'regeneration_legacy') {
@@ -659,21 +705,56 @@ if ($scenario === 'regeneration_legacy') {
     [$canPay,$msg] = process_payout($redPending,'paid',1);
     w_check(!$canPay && strpos($msg,'cutoff') !== false, 'a red legacy weekly hold cannot be marked paid');
     w_eq(q_val('SELECT status FROM payouts WHERE id=?',[$redPending]),'pending','refusal retains the original held request');
-    [$ok,$msg,$revision] = regenerate_weekly_payout_report($legacy,1); $sid=$revision['statement_id'];
-    w_check($ok && $revision['created'] === 1 && $revision['total'] == 700, 'legacy regeneration reserves only the remaining cutoff entitlement');
+    // Another old snapshot for this week can contain the only evidence of a
+    // past payment. Never regenerate around a broken or ambiguous link.
+    q("INSERT INTO payout_statement_rows (statement_id,user_id,username,full_name,mobile,gross,payout_done,payout_id)
+       VALUES (?,?,?, 'Broken test link','9876543210',600,1,NULL)",[$otherLegacy,$red,'BROKEN']);
+    $badRow = (int)db()->lastInsertId();
+    foreach ([[1,null,600,'missing'],[1,$pending,700,'another member'],[1,$redPending,700,'different amount'],[0,$redPending,600,'unexpected']]
+        as [$done,$pid,$gross,$label]) {
+        q('UPDATE payout_statement_rows SET payout_done=?,payout_id=?,gross=? WHERE id=?',[$done,$pid,$gross,$badRow]);
+        $beforeBad = [w_digest('SELECT * FROM payout_statements ORDER BY id'),w_digest('SELECT * FROM payout_statement_rows ORDER BY id'),
+            w_digest('SELECT * FROM payouts ORDER BY id'),w_digest('SELECT * FROM wallet_transactions ORDER BY id'),
+            w_digest('SELECT * FROM weekly_payout_runs ORDER BY period_end'),w_digest('SELECT * FROM weekly_payout_reservations ORDER BY payout_id')];
+        $refused = false;
+        try { regenerate_weekly_payout_report($legacy,1,0); }
+        catch (RuntimeException $ex) { $refused = strpos($ex->getMessage(),'inconsistent payout records') !== false; }
+        w_check($refused && $beforeBad === [w_digest('SELECT * FROM payout_statements ORDER BY id'),w_digest('SELECT * FROM payout_statement_rows ORDER BY id'),
+            w_digest('SELECT * FROM payouts ORDER BY id'),w_digest('SELECT * FROM wallet_transactions ORDER BY id'),
+            w_digest('SELECT * FROM weekly_payout_runs ORDER BY period_end'),w_digest('SELECT * FROM weekly_payout_reservations ORDER BY payout_id')]
+            && (int)q_val('SELECT COUNT(*) FROM weekly_payout_regenerations') === 0,
+            'a ' . $label . ' legacy payout link blocks regeneration without changing financial records');
+    }
+    q('DELETE FROM payout_statement_rows WHERE id=?',[$badRow]);
+    [$ok,$msg,$revision] = regenerate_weekly_payout_report($legacy,1,0); $sid=$revision['statement_id']; $token=$revision['generation_token'];
+    w_check($ok && $sid === $legacy && $revision['created'] === 1 && $revision['total'] == 700,
+        'legacy regeneration updates the same statement and reserves only remaining cutoff entitlement');
+    w_eq(q_val('SELECT COUNT(*) FROM payout_statements WHERE period_date=?',[$sat]),2,'legacy regeneration does not add to the existing statement count');
     w_eq((int)payout_statement($otherLegacy)['superseded_by'],(int)$sid,'other legacy snapshots for that Saturday are marked historical');
     $memberHistory = member_payout_statements(1); $otherHistory = null;
     foreach ($memberHistory as $historyRow) { if ((int)$historyRow['id'] === $otherLegacy) { $otherHistory = $historyRow; break; } }
     w_check($otherHistory && (int)$otherHistory['superseded_by'] === (int)$sid,'member history also labels a second legacy snapshot historical');
     w_eq(w_digest('SELECT * FROM payout_statement_rows WHERE statement_id='.(int)$otherLegacy.' ORDER BY id'),$otherRows,'other legacy snapshot stays unchanged');
-    w_eq(w_digest('SELECT * FROM payout_statement_rows WHERE statement_id='.(int)$legacy.' ORDER BY id'),$oldRows,'legacy snapshot rows stay unchanged');
+    w_eq(w_digest('SELECT r.* FROM payout_statement_rows r JOIN weekly_payout_regeneration_rows h ON h.row_id=r.id WHERE h.regeneration_id='.(int)$token.' ORDER BY r.id'),$oldRows,
+        'legacy snapshot rows remain unchanged in the regeneration audit');
     w_eq(w_digest('SELECT * FROM payouts WHERE id IN ('.(int)$pending.','.(int)$paid.','.(int)$redPending.') ORDER BY id'),$payouts,'legacy paid and held payout records stay unchanged');
     w_eq(w_digest('SELECT id,wallet_balance,total_withdrawn FROM users ORDER BY id'),$wallets,'legacy regeneration never debits or refunds an already-held payout');
     w_check(!w_row($sid,$red) && w_row($sid,1)['gross'] == 700,'red legacy member is excluded and prior paid/held amounts are subtracted');
     w_eq(q_val('SELECT COUNT(*) FROM weekly_payout_reservations WHERE payout_id IN (?,?,?)',[$pending,$paid,$redPending]),0,'legacy holds are not converted to reservations');
     w_check(process_payout($redPending,'reject',1)[0] && !process_payout($redPending,'reject',1)[0], 'explicit rejection refunds a legacy hold once only');
     w_eq(q_val('SELECT wallet_balance FROM users WHERE id=?',[$red]),800,'legacy rejection returns exactly the old held amount');
-    w_check(process_payout($pending,'paid',1)[0] && process_weekly_payout_report($sid,'paid',1)[0], 'qualified old hold and new outstanding reservation can be paid separately');
+    w_check(process_payout($pending,'paid',1)[0] && process_weekly_payout_report($sid,'paid',1,$token)[0], 'qualified old hold and new outstanding reservation can be paid separately');
+    $legacyRows = payout_statement_history_rows($token); $savedPending = $savedRed = $savedPaid = null;
+    foreach ($legacyRows as $historyRow) {
+        if ((int)$historyRow['payout_id'] === (int)$pending) { $savedPending = $historyRow; }
+        if ((int)$historyRow['payout_id'] === (int)$redPending) { $savedRed = $historyRow; }
+        if ((int)$historyRow['payout_id'] === (int)$paid) { $savedPaid = $historyRow; }
+    }
+    w_check($savedPending && $savedPending['payout_status_at_regen'] === 'pending' && $savedPending['payout_status'] === 'paid'
+        && $savedRed && $savedRed['payout_status_at_regen'] === 'pending' && $savedRed['payout_status'] === 'rejected'
+        && $savedPaid && $savedPaid['payout_status_at_regen'] === 'paid' && $savedPaid['payout_paid_at_regen']
+        && (int)$savedPaid['payout_processed_by_regen'] === 1,
+        'legacy audit retains original held and paid states even after individual settlement or rejection');
     w_eq(q_val('SELECT wallet_balance FROM users WHERE id=1'),0,'old holds are not debited a second time');
     w_eq(q_val('SELECT total_withdrawn FROM users WHERE id=1'),2000,'all legacy and revision payments are counted once');
     // Very old statements could use any date (often Monday), not a Saturday.
@@ -690,6 +771,61 @@ if ($scenario === 'regeneration_legacy') {
     w_eq(w_digest('SELECT * FROM payouts ORDER BY id'),$before,'refusing the ambiguous legacy cutoff changes no payments');
 }
 
+if ($scenario === 'regeneration_chain') {
+    [$sat,$old] = w_dates(); w_bank(1); w_earning(1,'binary',1000,$old);
+    [$ok,$ts,$first] = generate_payout_report($sat); $source = $first['statement_id'];
+    $sourceRow = w_row($source,1); $oldPid = (int)$sourceRow['payout_id'];
+    $oldRun = q_row('SELECT * FROM weekly_payout_runs WHERE statement_id=?',[$source]);
+    // Reproduce an existing 1.8.61 cross-statement revision, which may already
+    // exist when a site upgrades. No production data or old writer is involved.
+    q("UPDATE payouts SET status='rejected',reject_reason='Old revision release',processed_by=1 WHERE id=?",[$oldPid]);
+    q("UPDATE weekly_payout_reservations SET status='released',settled_at=? WHERE payout_id=?",[now(),$oldPid]);
+    q("INSERT INTO payout_statements (run_ts,period_date,total_gross,total_tds,total_admin,total_net,members_done,members_blocked,created_at)
+       SELECT run_ts,period_date,total_gross,total_tds,total_admin,total_net,members_done,members_blocked,created_at FROM payout_statements WHERE id=?",[$source]);
+    $current = (int)db()->lastInsertId();
+    q("INSERT INTO payouts (user_id,request_no,amount,tds_amount,admin_charge,net_amount,status,bank_name,bank_account_no,bank_ifsc,bank_holder,created_at)
+       SELECT user_id,'OLD-REVISION-FIXTURE',amount,tds_amount,admin_charge,net_amount,'pending',bank_name,bank_account_no,bank_ifsc,bank_holder,created_at FROM payouts WHERE id=?",[$oldPid]);
+    $priorPid = (int)db()->lastInsertId();
+    q("INSERT INTO payout_statement_rows (statement_id,user_id,username,full_name,mobile,bank_name,bank_account_no,bank_ifsc,bank_holder,kyc_status,bank_ok,gross,tds,admin_charge,net,payout_done,payout_id,reason)
+       SELECT ?,user_id,username,full_name,mobile,bank_name,bank_account_no,bank_ifsc,bank_holder,kyc_status,bank_ok,gross,tds,admin_charge,net,payout_done,?,reason
+       FROM payout_statement_rows WHERE statement_id=?",[$current,$priorPid,$source]);
+    q("INSERT INTO weekly_payout_reservations (payout_id,statement_id,user_id,amount,status,created_at)
+       SELECT ?,?,user_id,amount,'reserved',created_at FROM weekly_payout_reservations WHERE payout_id=?",[$priorPid,$current,$oldPid]);
+    q("INSERT INTO weekly_payout_qualifications (statement_id,user_id,self_bv,observed_at,observation_source,bv_log_id,green_threshold,threshold_source,qualification_rule)
+       SELECT ?,user_id,self_bv,observed_at,observation_source,bv_log_id,green_threshold,threshold_source,qualification_rule
+       FROM weekly_payout_qualifications WHERE statement_id=?",[$current,$source]);
+    q("INSERT INTO weekly_payout_generations (statement_id,period_end,source_statement_id,source_status,source_run_json,generated_by,generated_at,cutoff_threshold,threshold_source,excluded_ineligible,excluded_unverified,released_count)
+       SELECT ?,period_end,?,'unpaid',?,1,generated_at,cutoff_threshold,threshold_source,excluded_ineligible,excluded_unverified,1
+       FROM weekly_payout_generations WHERE statement_id=?",[$current,$source,json_encode($oldRun),$source]);
+    q("UPDATE weekly_payout_runs SET statement_id=? WHERE period_end=?",[$current,$sat]);
+    $sourceBefore = [w_digest('SELECT * FROM payout_statements WHERE id='.(int)$source),
+        w_digest('SELECT * FROM payout_statement_rows WHERE statement_id='.(int)$source),
+        w_digest('SELECT * FROM weekly_payout_reservations WHERE payout_id='.(int)$oldPid)];
+    w_check((int)payout_statement($source)['superseded_by'] === $current
+        && (int)payout_statement($current)['source_statement_id'] === $source,
+        'pre-upgrade cross-statement lineage remains identifiable');
+    w_check(!regenerate_weekly_payout_report($source,1,0)[0], 'a prior superseded statement cannot replace the current one');
+    [$ok,$message,$result] = regenerate_weekly_payout_report($current,1,0); $token = $result['generation_token'];
+    w_check($ok && $result['statement_id'] === $current && $result['created'] === 1
+        && (int)q_val('SELECT COUNT(*) FROM payout_statements WHERE period_date=?',[$sat]) === 2,
+        'an old revision is refreshed in place without creating a third statement');
+    $priorGeneration = json_decode(q_val('SELECT generation_json FROM weekly_payout_regenerations WHERE id=?',[$token]),true);
+    w_check((int)payout_statement($current)['source_statement_id'] === $source
+        && (int)$priorGeneration['source_statement_id'] === $source,
+        'both active lineage and archived pre-upgrade generation metadata are preserved');
+    w_check($sourceBefore === [w_digest('SELECT * FROM payout_statements WHERE id='.(int)$source),
+        w_digest('SELECT * FROM payout_statement_rows WHERE statement_id='.(int)$source),
+        w_digest('SELECT * FROM weekly_payout_reservations WHERE payout_id='.(int)$oldPid)],
+        'the previous distinct statement, its rows and terminal reservation remain unchanged');
+    $mine = member_payout_statements(1); $ids = array_map(function ($row) { return (int)$row['id']; },$mine);
+    w_check(count($mine) === 2 && count(array_unique($ids)) === 2 && in_array($source,$ids,true) && in_array($current,$ids,true),
+        'member history shows each already-existing statement once without adding a new one');
+    w_check(process_weekly_payout_report($current,'paid',1,$token)[0], 'the current refreshed report can be paid');
+    w_eq(q_val('SELECT wallet_balance FROM users WHERE id=1'),0,'cross-version regeneration debits the wallet only on payment');
+    w_eq(q_val("SELECT COUNT(*) FROM wallet_transactions WHERE user_id=1 AND ref_type='payout' AND type='debit'"),1,
+        'cross-version history does not duplicate payout debits');
+}
+
 if ($scenario === 'regeneration_rollback') {
     [$sat,$old] = w_dates(); $b=w_member('Corrupt reservation'); w_bank(1); w_bank($b);
     w_earning(1,'binary',1000,$old); w_earning($b,'binary',1000,$old);
@@ -699,14 +835,22 @@ if ($scenario === 'regeneration_rollback') {
     $before = w_digest('SELECT * FROM payouts ORDER BY id');
     $resBefore = w_digest('SELECT * FROM weekly_payout_reservations ORDER BY payout_id');
     $ledgerBefore = w_digest('SELECT * FROM wallet_transactions ORDER BY id');
+    $headerBefore = w_digest('SELECT * FROM payout_statements ORDER BY id');
+    $rowsBefore = w_digest('SELECT * FROM payout_statement_rows ORDER BY id');
+    $qualBefore = w_digest('SELECT * FROM weekly_payout_qualifications ORDER BY user_id');
     try { regenerate_weekly_payout_report($sid,1); w_check(false,'inconsistent reservation must abort'); }
     catch (RuntimeException $ex) { w_check(strpos($ex->getMessage(),'inconsistent') !== false,'inconsistent later reservation aborts regeneration'); }
     w_eq(w_digest('SELECT * FROM payouts ORDER BY id'),$before,'earlier released payout status rolls back');
     w_eq(w_digest('SELECT * FROM weekly_payout_reservations ORDER BY payout_id'),$resBefore,'all reservation releases roll back');
     w_eq(w_digest('SELECT * FROM wallet_transactions ORDER BY id'),$ledgerBefore,'failed regeneration leaves wallet ledger unchanged');
+    w_eq(w_digest('SELECT * FROM payout_statements ORDER BY id'),$headerBefore,'the old report header is unchanged after rollback');
+    w_eq(w_digest('SELECT * FROM payout_statement_rows ORDER BY id'),$rowsBefore,'member rows are unchanged after rollback');
+    w_eq(w_digest('SELECT * FROM weekly_payout_qualifications ORDER BY user_id'),$qualBefore,'qualification evidence is unchanged after rollback');
     w_eq(q_val('SELECT COUNT(*) FROM payout_statements'),1,'failed regeneration creates no new statement');
     w_eq(q_val('SELECT statement_id FROM weekly_payout_runs WHERE period_end=?',[$sat]),$sid,'current week pointer is unchanged on rollback');
-    w_eq(q_val('SELECT COUNT(*) FROM weekly_payout_generations WHERE source_statement_id=?',[$sid]),0,'no partial revision audit is left behind');
+    w_eq(q_val('SELECT COUNT(*) FROM weekly_payout_regenerations WHERE statement_id=?',[$sid]),0,'no partial regeneration audit is left behind');
+    w_eq(q_val('SELECT COUNT(*) FROM weekly_payout_reservation_archive'),0,'no partially archived reservation is left behind');
+    w_eq(q_val('SELECT COUNT(*) FROM weekly_payout_regeneration_rows'),0,'no partially archived member row is left behind');
 }
 
 if ($scenario === 'cutoff_settlement') {

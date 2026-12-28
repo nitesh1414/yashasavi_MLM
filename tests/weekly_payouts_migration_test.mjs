@@ -76,16 +76,18 @@ try {
     [$mOk,$manual]=request_payout(1,600); [$gOk,$ts,$stats]=generate_payout_report();
     if (!$mOk || !$gOk || $stats['created'] !== 1) { throw new RuntimeException('Cannot create migration fixture.'); }
     echo json_encode(['manual'=>$manual,'statement'=>$stats['statement_id'],'period'=>$stats['period_end']]);`));
-  // The test now resembles a previous release: old statements and active
-  // reservations remain, but the four 1.8.61 tables are not yet installed.
-  for (const table of ['weekly_payout_qualifications','weekly_payout_generations','weekly_payout_plan_history','weekly_payout_bv_baselines']) {
+  // Resemble a pre-1.8.61 release: old statements and active reservations
+  // remain, but the evidence and in-place regeneration tables are absent.
+  const newTables = ['weekly_payout_reservation_archive','weekly_payout_regeneration_qualifications',
+    'weekly_payout_regeneration_rows','weekly_payout_regenerations'];
+  for (const table of [...newTables,'weekly_payout_qualifications','weekly_payout_generations','weekly_payout_plan_history','weekly_payout_bv_baselines']) {
     await db.query('DROP TABLE `' + table + '`');
   }
   const before = await financialState();
   const sql = await readFile(path.join(root,'DATABASE_CHANGES.sql'),'utf8');
   await db.query(sql); // Execute the entire developer handoff, not an extracted subset.
-  const count = await value("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND ENGINE='InnoDB' AND TABLE_NAME IN ('weekly_payout_bv_baselines','weekly_payout_plan_history','weekly_payout_generations','weekly_payout_qualifications')");
-  check(+count === 4 && equal(await financialState(),before), 'the complete SQL handoff creates all four InnoDB tables without rewriting existing business data');
+  const count = await value("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND ENGINE='InnoDB' AND TABLE_NAME IN ('weekly_payout_bv_baselines','weekly_payout_plan_history','weekly_payout_generations','weekly_payout_qualifications','weekly_payout_regenerations','weekly_payout_regeneration_rows','weekly_payout_regeneration_qualifications','weekly_payout_reservation_archive')");
+  check(+count === 8 && equal(await financialState(),before), 'the complete SQL handoff creates all eight evidence and history tables without rewriting existing business data');
   const noFlag = await runPhp(`$argv=['cron/weekly_payout_baseline.php']; require ${JSON.stringify(root + '/cron/weekly_payout_baseline.php')};`);
   check(noFlag.status !== 0 && +(await value('SELECT COUNT(*) FROM weekly_payout_bv_baselines')) === 0, 'the standalone capture requires explicit confirmation');
   const output = await runPhpOk(`$argv=['cron/weekly_payout_baseline.php','--capture']; require ${JSON.stringify(root + '/cron/weekly_payout_baseline.php')};`);
@@ -101,20 +103,34 @@ try {
   await runPhpOk(`$argv=['cron/weekly_payout_baseline.php','--capture']; require ${JSON.stringify(root + '/cron/weekly_payout_baseline.php')};`);
   check(equal(await financialState(),before) && equal([await rows('SELECT * FROM weekly_payout_bv_baselines ORDER BY user_id'),
     await rows('SELECT * FROM weekly_payout_plan_history ORDER BY id')],evidenceBefore), 'repeating the complete SQL and capture is idempotent');
+  // Also rehearse a direct 1.8.61 -> 1.8.62 upgrade with existing cutoff
+  // evidence and an active reservation. All new history tables are empty.
+  for (const table of newTables) await db.query('DROP TABLE `' + table + '`');
+  await db.query(sql);
+  const newCount = await value("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND ENGINE='InnoDB' AND TABLE_NAME IN ('weekly_payout_regenerations','weekly_payout_regeneration_rows','weekly_payout_regeneration_qualifications','weekly_payout_reservation_archive')");
+  const statusColumns = await value("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='weekly_payout_regeneration_rows' AND COLUMN_NAME IN ('payout_status_at_regen','payout_paid_at_regen','payout_processed_by_regen','payout_reason_at_regen')");
+  check(+newCount === 4 && +statusColumns === 4 && equal(await financialState(),before)
+      && equal([await rows('SELECT * FROM weekly_payout_bv_baselines ORDER BY user_id'),
+        await rows('SELECT * FROM weekly_payout_plan_history ORDER BY id')],evidenceBefore),
+    'upgrading an existing 1.8.61 installation adds the complete audit schema without changing evidence, reservations or payments');
   const processed = JSON.parse(await runPhpOk(`define('YASH_CLI',true); require ${JSON.stringify(root + '/includes/init.php')};
     $paid=process_weekly_payout_report(${+setup.statement},'paid',1);
     $revision=regenerate_weekly_payout_report(${+setup.statement},1);
     $manual=process_payout(${+setup.manual},'paid',1);
     echo json_encode([$paid,$revision,$manual]);`));
-  check(processed[0][0] && processed[1][0] && processed[1][2].created === 0 && processed[2][0],
-    'existing weekly and legacy-held payouts remain payable without duplicating their income on regeneration');
+  check(processed[0][0] && processed[1][0] && processed[1][2].statement_id === setup.statement
+      && processed[1][2].created === 0 && processed[2][0],
+    'existing weekly and legacy-held payouts remain payable; regeneration retains the statement ID without duplicating income');
   check(+(await value('SELECT wallet_balance FROM users WHERE id=1')) === 0
       && +(await value('SELECT total_withdrawn FROM users WHERE id=1')) === 2200
       && +(await value("SELECT COUNT(*) FROM wallet_transactions WHERE user_id=1 AND ref_type='payout' AND type='debit'")) === 2,
     'migration, settlement and regeneration preserve one debit per original request');
   check(+(await value('SELECT COUNT(*) FROM payouts WHERE status=\'paid\'')) === 2
-      && +(await value('SELECT COUNT(*) FROM weekly_payout_generations WHERE source_statement_id=?',[setup.statement])) === 1,
-    'the paid records and revision audit remain intact');
+      && +(await value('SELECT COUNT(*) FROM payout_statements WHERE id=?',[setup.statement])) === 1
+      && +(await value('SELECT COUNT(*) FROM payout_statements')) === 1
+      && +(await value('SELECT COUNT(*) FROM weekly_payout_regenerations WHERE statement_id=?',[setup.statement])) === 1
+      && +(await value("SELECT COUNT(*) FROM weekly_payout_reservation_archive WHERE statement_id=? AND status='paid'",[setup.statement])) === 1,
+    'paid records, the single statement and in-place audit remain intact');
   console.log(`OK: standalone weekly payout migration (${checks} checks)`);
 } finally {
   if (guardCreated) await db.query('DROP TABLE `' + guardTable + '`');

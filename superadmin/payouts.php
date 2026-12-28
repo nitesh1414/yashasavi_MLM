@@ -3,23 +3,16 @@
 require_once __DIR__ . '/../includes/init.php';
 $a = require_superadmin();
 
-/** Protect spreadsheet exports from member-supplied formula cells. */
-function payout_csv_rows(array $rows)
-{
-    foreach ($rows as &$row) {
-        foreach ($row as &$cell) {
-            if (is_string($cell) && preg_match('/^(?:[\t\r\n]|[\x00-\x20]*[=+\-@])/', $cell)) { $cell = "'" . $cell; }
-        }
-        unset($cell);
-    }
-    unset($row);
-    return $rows;
-}
-
 if (is_post()) {
     verify_csrf();
     $action = post_str('action');
     $id = (int)post_str('id');
+    $generation = post_str('generation');
+    if (in_array($action, ['report_regenerate', 'report_in_process', 'report_paid', 'report_release'], true)
+        && !preg_match('/^(0|[1-9][0-9]{0,9})$/D', $generation)) {
+        flash('warning', 'Refresh and review the current statement before processing it.');
+        redirect('payouts.php?statement=' . $id);
+    }
     try {
         if ($action === 'paid' || $action === 'reject') {
             [$ok, $msg] = process_payout($id, $action, $a['id'], post_str('reason'));
@@ -30,7 +23,7 @@ if (is_post()) {
                 flash('warning', 'Confirm that you reviewed the existing report and any external transfers before regenerating.');
                 redirect('payouts.php?statement=' . $id);
             }
-            [$ok, $msg, $stats] = regenerate_weekly_payout_report($id, $a['id']);
+            [$ok, $msg, $stats] = regenerate_weekly_payout_report($id, $a['id'], (int)$generation);
             $ok ? flash('success', $msg) : flash('warning', $msg);
             redirect('payouts.php?statement=' . ($ok ? (int)$stats['statement_id'] : $id));
         }
@@ -40,7 +33,7 @@ if (is_post()) {
                 redirect('payouts.php?statement=' . $id);
             }
             $reportAction = substr($action, 7);
-            [$ok, $msg] = process_weekly_payout_report($id, $reportAction, $a['id']);
+            [$ok, $msg] = process_weekly_payout_report($id, $reportAction, $a['id'], (int)$generation);
             $ok ? flash('success', $msg) : flash('warning', $msg);
             redirect('payouts.php?statement=' . $id);
         }
@@ -86,7 +79,7 @@ $statementRows = $statement ? payout_statement_rows($statement['id']) : [];
 if ($statement && get_str('download') !== '') {
     $out = [];
     foreach ($statementRows as $r) {
-        $out[] = [$statement['superseded_by'] ? 'SUPERSEDED - HISTORICAL' : ($statement['source_statement_id'] ? 'OUTSTANDING-ONLY REVISION' : 'CURRENT'),
+        $out[] = [$statement['superseded_by'] ? 'SUPERSEDED - HISTORICAL' : ((int)$statement['regeneration_count'] ? 'CURRENT - REGENERATED IN PLACE' : ($statement['source_statement_id'] ? 'OUTSTANDING-ONLY REVISION' : 'CURRENT')),
                   $statement['superseded_by'], $statement['source_statement_id'],
                   $r['username'], $r['full_name'], $r['mobile'],
                   $r['bank_name'], $r['bank_account_no'], $r['bank_ifsc'],
@@ -109,6 +102,8 @@ $recentStatements = q_all("SELECT s.*, w.status AS report_status,
                            LEFT JOIN weekly_payout_generations successor ON successor.source_statement_id=s.id
                            ORDER BY s.period_date DESC, s.id DESC");
 $periodRun = $statement ? q_row("SELECT * FROM weekly_payout_runs WHERE period_end=?", [$statement['period_date']]) : null;
+$regenerationHistory = $statement ? q_all("SELECT id,regenerated_at,regenerated_by,previous_status,released_count
+                                            FROM weekly_payout_regenerations WHERE statement_id=? ORDER BY id DESC", [(int)$statement['id']]) : [];
 $canRegenerate = $statement && !$statement['superseded_by'] && weekly_valid_period($statement['period_date'])
     && (!$periodRun || $periodRun['status'] === 'legacy' || (int)$periodRun['statement_id'] === (int)$statement['id'])
     && (!$periodRun || $periodRun['status'] !== 'in_process');
@@ -116,7 +111,8 @@ if (get_str('download') !== '' && $runTs !== '') {
     $out = [];
     foreach ($runRows as $r) {
         $snapshot = $r['superseded_by'] ? 'SUPERSEDED - HISTORICAL'
-            : (!$r['weekly_statement_id'] ? 'LEGACY / MANUAL - VERIFY' : ($r['source_statement_id'] ? 'OUTSTANDING-ONLY REVISION' : 'CURRENT WEEKLY'));
+            : ($r['history_id'] ? 'HISTORICAL - BEFORE REGENERATION'
+                : (!$r['weekly_statement_id'] ? 'LEGACY / MANUAL - VERIFY' : ($r['source_statement_id'] ? 'OUTSTANDING-ONLY REVISION' : 'CURRENT WEEKLY')));
         $out[] = [$snapshot, $r['weekly_statement_id'], $r['superseded_by'], $r['request_no'], $r['username'], $r['full_name'], $r['mobile'],
                   $r['bank_name'], $r['bank_account_no'], $r['bank_ifsc'], $r['bank_holder'],
                   $r['amount'], $r['tds_amount'], $r['admin_charge'], $r['net_amount'],
@@ -141,19 +137,21 @@ if ($q !== '') {
 $total = (int)q_val("SELECT COUNT(*) FROM payouts p JOIN users u ON u.id = p.user_id WHERE $where", $params);
 $sumPending = (float)q_val("SELECT COALESCE(SUM(amount),0) FROM payouts p JOIN users u ON u.id=p.user_id WHERE p.status='pending'" . ($status === 'pending' ? " AND $where" : ''), $status === 'pending' ? $params : []);
 $sumPaid = (float)q_val("SELECT COALESCE(SUM(amount),0) FROM payouts WHERE status='paid'");
-$rows = q_all("SELECT p.*, u.username, u.full_name, wr.statement_id AS weekly_statement_id,
-                      wr.status AS reservation_status, w.status AS report_status
+$rows = q_all("SELECT p.*, u.username, u.full_name, COALESCE(wr.statement_id,ar.statement_id) AS weekly_statement_id,
+                      COALESCE(wr.status,ar.status) AS reservation_status, ar.regeneration_id AS history_id, w.status AS report_status
                FROM payouts p JOIN users u ON u.id = p.user_id
                LEFT JOIN weekly_payout_reservations wr ON wr.payout_id=p.id
-               LEFT JOIN weekly_payout_runs w ON w.statement_id=wr.statement_id
+               LEFT JOIN weekly_payout_reservation_archive ar ON ar.payout_id=p.id
+               LEFT JOIN weekly_payout_runs w ON w.statement_id=COALESCE(wr.statement_id,ar.statement_id)
                WHERE $where ORDER BY FIELD(p.status,'pending','paid','rejected'), p.id DESC", $params);
 
 if (get_str('export') === '1') {
     $expStatus = $status ?: 'pending';
-    $all = q_all("SELECT p.*, u.username, u.full_name, wr.status AS reservation_status, w.status AS report_status
+    $all = q_all("SELECT p.*, u.username, u.full_name, COALESCE(wr.status,ar.status) AS reservation_status, w.status AS report_status
                   FROM payouts p JOIN users u ON u.id=p.user_id
                   LEFT JOIN weekly_payout_reservations wr ON wr.payout_id=p.id
-                  LEFT JOIN weekly_payout_runs w ON w.statement_id=wr.statement_id
+                  LEFT JOIN weekly_payout_reservation_archive ar ON ar.payout_id=p.id
+                  LEFT JOIN weekly_payout_runs w ON w.statement_id=COALESCE(wr.statement_id,ar.statement_id)
                   WHERE p.status=? ORDER BY p.id DESC", [$expStatus]);
     $out = [];
     foreach ($all as $r) {
@@ -221,7 +219,7 @@ require __DIR__ . '/../includes/dash_header.php';
             on <?= e(dmy($statement['superseded_at'], true)) ?><?php endif; ?><?php if ($statement['superseded_by_admin']): ?> by superadmin #<?= (int)$statement['superseded_by_admin'] ?><?php endif; ?>.
             Previously paid amounts remain paid; released reservations were never debited or refunded.</p>
     <?php elseif ($statement['report_status'] !== null): ?>
-    <p class="form-hint">Currently <?= (int)$statementCounts['paid'] ?> paid · <?= (int)$statementCounts['reserved'] ?> reserved ·
+    <p class="form-hint">This generation: <?= (int)$statementCounts['paid'] ?> paid · <?= (int)$statementCounts['reserved'] ?> reserved ·
         <?= (int)$statementCounts['unpaid'] ?> unpaid/released. Recorded paid gross <?= money($statementCounts['paid_gross']) ?>
         and net <?= money($statementCounts['paid_net']) ?>. Members without a payout remain unpaid even when a batch is marked Paid.</p>
     <?php if ($statement['report_status'] !== 'paid'): ?>
@@ -229,17 +227,17 @@ require __DIR__ . '/../includes/dash_header.php';
     <div class="table-actions">
         <?php if ($statement['report_status'] === 'unpaid'): ?>
         <form method="post" class="inline-form" data-confirm="Mark the report In process? Reserved funds remain in member wallets.">
-            <?= csrf_field() ?><input type="hidden" name="action" value="report_in_process"><input type="hidden" name="id" value="<?= (int)$statement['id'] ?>">
+            <?= csrf_field() ?><input type="hidden" name="action" value="report_in_process"><input type="hidden" name="id" value="<?= (int)$statement['id'] ?>"><input type="hidden" name="generation" value="<?= (int)$statement['regeneration_token'] ?>">
             <button class="btn btn-outline btn-sm" type="submit">Mark In Process</button>
         </form>
         <?php endif; ?>
         <form method="post" class="inline-form" data-confirm="<?= $statementCounts['reserved'] ? 'Confirm payment has been arranged separately? This records Paid and debits all still-eligible reservations once. No bank transfer is sent.' : 'Finalize this report as Paid with no reserved payouts? Ineligible members remain unpaid; no bank transfer is sent.' ?>">
-            <?= csrf_field() ?><input type="hidden" name="action" value="report_paid"><input type="hidden" name="id" value="<?= (int)$statement['id'] ?>">
+            <?= csrf_field() ?><input type="hidden" name="action" value="report_paid"><input type="hidden" name="id" value="<?= (int)$statement['id'] ?>"><input type="hidden" name="generation" value="<?= (int)$statement['regeneration_token'] ?>">
             <button class="btn btn-primary btn-sm" type="submit">Mark Report Paid</button>
         </form>
         <?php if ($statementCounts['reserved'] > 0): ?>
         <form method="post" class="inline-form">
-            <?= csrf_field() ?><input type="hidden" name="action" value="report_release"><input type="hidden" name="id" value="<?= (int)$statement['id'] ?>">
+            <?= csrf_field() ?><input type="hidden" name="action" value="report_release"><input type="hidden" name="id" value="<?= (int)$statement['id'] ?>"><input type="hidden" name="generation" value="<?= (int)$statement['regeneration_token'] ?>">
             <label style="display:block;margin:8px 0"><input type="checkbox" name="confirm_release" value="1" required>
                 I verified that no external transfer was made for these reservations.</label>
             <button class="btn btn-danger btn-sm" type="submit" data-confirm="Release ALL remaining reservations without paying? Members remain unpaid, and their funds become available. Confirm that no external transfer was made first.">Release Reservations (Unpaid)</button>
@@ -267,12 +265,24 @@ require __DIR__ . '/../includes/dash_header.php';
     <?php else: ?>
         <p class="form-hint">This historical snapshot predates the cutoff-qualification audit. Regeneration applies the new filter without erasing it.</p>
     <?php endif; ?>
+    <?php if ($regenerationHistory): ?>
+        <details style="margin:10px 0">
+            <summary>Regeneration history (<?= count($regenerationHistory) ?>)</summary>
+            <p class="form-hint">The same statement was updated; these read-only snapshots preserve its earlier contents and are not new payment instructions.</p>
+            <ul>
+                <?php foreach ($regenerationHistory as $history): ?>
+                <li><?= e(dmy($history['regenerated_at'], true)) ?> · superadmin #<?= (int)$history['regenerated_by'] ?> · previous status <?= e($history['previous_status']) ?> · <?= (int)$history['released_count'] ?> reservation(s) released —
+                    <a href="payout_history.php?statement=<?= (int)$statement['id'] ?>&amp;history=<?= (int)$history['id'] ?>">View previous contents</a></li>
+                <?php endforeach; ?>
+            </ul>
+        </details>
+    <?php endif; ?>
     <?php if ($canRegenerate): ?>
         <form method="post">
-            <?= csrf_field() ?><input type="hidden" name="action" value="report_regenerate"><input type="hidden" name="id" value="<?= (int)$statement['id'] ?>">
+            <?= csrf_field() ?><input type="hidden" name="action" value="report_regenerate"><input type="hidden" name="id" value="<?= (int)$statement['id'] ?>"><input type="hidden" name="generation" value="<?= (int)$statement['regeneration_token'] ?>">
             <label style="display:block;margin:8px 0"><input type="checkbox" name="confirm_regenerate" value="1" required>
                 I reviewed this report and checked any external transfers before regenerating.</label>
-            <button class="btn btn-outline btn-sm" type="submit" data-confirm="Regenerate this week as a new outstanding-only statement? Unpaid reservations will be released and recalculated. Paid and legacy held requests stay intact and are subtracted. Check for any external transfer first. No wallet debit, refund or bank transfer occurs now.">Regenerate Statement</button>
+            <button class="btn btn-outline btn-sm" type="submit" data-confirm="Regenerate this same statement with outstanding amounts? Unpaid reservations will be released and recalculated. Paid and legacy held requests stay intact and are subtracted. Check for any external transfer first. No wallet debit, refund or bank transfer occurs now.">Regenerate Statement</button>
         </form>
     <?php elseif (!$statement['superseded_by'] && !weekly_valid_period($statement['period_date'])): ?>
         <p class="form-hint">This historical statement does not have a completed Saturday cutoff. It cannot be regenerated automatically; review its original date and payments with accounting instead of guessing a week.</p>
@@ -321,6 +331,8 @@ require __DIR__ . '/../includes/dash_header.php';
         </div>
         <?php if ($statement['superseded_by']): ?>
             <div><b>HISTORICAL / SUPERSEDED by statement #<?= (int)$statement['superseded_by'] ?> — not a new payment instruction.</b></div>
+        <?php elseif ((int)$statement['regeneration_count'] > 0): ?>
+            <div><b>REGENERATED IN PLACE — this is the same statement; prior paid/held requests are excluded from the current amounts.</b></div>
         <?php elseif ($statement['source_statement_id']): ?>
             <div><b>OUTSTANDING-ONLY REVISION of #<?= (int)$statement['source_statement_id'] ?> — prior paid/held requests are excluded.</b></div>
         <?php endif; ?>
@@ -367,7 +379,7 @@ require __DIR__ . '/../includes/dash_header.php';
         </table>
     </div>
     <p class="form-hint" style="margin-top:10px">
-        Totals are the original requests/reservations at generation, not current paid totals. Individual statuses above are current.
+        Totals are the requests/reservations in this generation, not cumulative paid totals. Earlier generations remain in regeneration history; individual statuses above are current.
         New reservations are not wallet debits until marked Paid; blocked or released amounts remain unpaid.
         Deductions on unpaid or released rows are illustrative/planned and have not been applied as payments. No bank transfer is initiated by this page.
     </p>
@@ -478,7 +490,11 @@ require __DIR__ . '/../includes/dash_header.php';
                 </td>
                 <td>
                     <?php if ($r['reservation_status'] !== null): ?>
-                        <a class="btn btn-outline btn-sm" href="payouts.php?statement=<?= (int)$r['weekly_statement_id'] ?>">View report</a>
+                        <?php if ($r['history_id']): ?>
+                            <a class="btn btn-outline btn-sm" href="payout_history.php?statement=<?= (int)$r['weekly_statement_id'] ?>&amp;history=<?= (int)$r['history_id'] ?>">View history</a>
+                        <?php else: ?>
+                            <a class="btn btn-outline btn-sm" href="payouts.php?statement=<?= (int)$r['weekly_statement_id'] ?>">View report</a>
+                        <?php endif; ?>
                     <?php elseif ($r['status'] === 'pending'): ?>
                     <div class="table-actions">
                         <form method="post" class="inline-form" data-confirm="Mark this payout as PAID?">

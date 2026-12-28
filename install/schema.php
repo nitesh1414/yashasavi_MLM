@@ -456,6 +456,64 @@ return [
     INDEX idx_weekly_qualification_user (user_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
 
+/* A regeneration updates the same statement. Previous rows remain in
+ * payout_statement_rows and are associated with an immutable audit event. */
+"CREATE TABLE IF NOT EXISTS weekly_payout_regenerations (
+    id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    statement_id INT UNSIGNED NOT NULL,
+    previous_token INT UNSIGNED NOT NULL DEFAULT 0,
+    regenerated_at DATETIME NOT NULL,
+    regenerated_by INT UNSIGNED NOT NULL,
+    previous_status VARCHAR(20) NOT NULL,
+    statement_json LONGTEXT NOT NULL,
+    run_json LONGTEXT NULL,
+    generation_json LONGTEXT NULL,
+    released_count INT UNSIGNED NOT NULL DEFAULT 0,
+    UNIQUE KEY uq_weekly_regen_previous (statement_id, previous_token),
+    INDEX idx_weekly_regen_statement (statement_id, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+
+"CREATE TABLE IF NOT EXISTS weekly_payout_regeneration_rows (
+    row_id INT UNSIGNED NOT NULL PRIMARY KEY,
+    regeneration_id INT UNSIGNED NOT NULL,
+    payout_status_at_regen ENUM('pending','paid','rejected') NULL,
+    payout_paid_at_regen DATETIME NULL,
+    payout_processed_by_regen INT UNSIGNED NULL,
+    payout_reason_at_regen VARCHAR(255) NULL,
+    INDEX idx_weekly_regen_rows (regeneration_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+
+"CREATE TABLE IF NOT EXISTS weekly_payout_regeneration_qualifications (
+    regeneration_id INT UNSIGNED NOT NULL,
+    statement_id INT UNSIGNED NOT NULL,
+    user_id INT UNSIGNED NOT NULL,
+    self_bv DECIMAL(14,2) NOT NULL,
+    observed_at DATETIME NOT NULL,
+    observation_source VARCHAR(40) NOT NULL,
+    bv_log_id INT UNSIGNED NULL,
+    green_threshold DECIMAL(12,2) NULL,
+    threshold_source VARCHAR(60) NOT NULL,
+    qualification_rule VARCHAR(20) NOT NULL,
+    PRIMARY KEY (regeneration_id, user_id),
+    INDEX idx_weekly_regen_qualification_user (user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+
+"CREATE TABLE IF NOT EXISTS weekly_payout_reservation_archive (
+    payout_id INT UNSIGNED NOT NULL PRIMARY KEY,
+    regeneration_id INT UNSIGNED NOT NULL,
+    statement_id INT UNSIGNED NOT NULL,
+    user_id INT UNSIGNED NOT NULL,
+    amount DECIMAL(12,2) NOT NULL,
+    status ENUM('paid','released') NOT NULL,
+    prior_reservation_status ENUM('reserved','paid','released') NOT NULL,
+    prior_payout_status ENUM('pending','paid','rejected') NOT NULL,
+    created_at DATETIME NOT NULL,
+    settled_at DATETIME NULL,
+    INDEX idx_weekly_archive_regeneration (regeneration_id),
+    INDEX idx_weekly_archive_user (user_id),
+    INDEX idx_weekly_archive_statement (statement_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+
 "CREATE TABLE IF NOT EXISTS plan_settings (
     id TINYINT UNSIGNED NOT NULL PRIMARY KEY,
     activation_bv DECIMAL(12,2) NOT NULL DEFAULT 100,

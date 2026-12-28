@@ -14,7 +14,9 @@ function weekly_payout_require_storage()
     $tables = ['settings', 'admins', 'plan_settings', 'users', 'commissions', 'wallet_transactions', 'payouts',
         'payout_statements', 'payout_statement_rows', 'income_recalc_runs', 'income_recalc_entries',
         'weekly_payout_runs', 'weekly_payout_reservations', 'bv_logs', 'weekly_payout_bv_baselines',
-        'weekly_payout_plan_history', 'weekly_payout_generations', 'weekly_payout_qualifications'];
+        'weekly_payout_plan_history', 'weekly_payout_generations', 'weekly_payout_qualifications',
+        'weekly_payout_regenerations', 'weekly_payout_regeneration_rows',
+        'weekly_payout_regeneration_qualifications', 'weekly_payout_reservation_archive'];
     $marks = implode(',', array_fill(0, count($tables), '?'));
     $engines = [];
     foreach (q_all("SELECT TABLE_NAME, ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ($marks)", $tables) as $row) {
@@ -206,18 +208,32 @@ function weekly_qualification_at_cutoff(array $user, $cut, array $threshold)
         'observation_source' => $source, 'bv_log_id' => $logId, 'rule' => $rule];
 }
 
-/** Build one new, outstanding-only statement inside the income transaction. */
-function weekly_build_statement($periodEnd, array $plan, $runTs, array &$stats, $source = null, $adminId = null, $released = 0)
+/** Build the current outstanding-only rows inside the income transaction.
+ * A regeneration supplies the existing statement id; it never creates a new
+ * Weekly Payout Statement. Earlier rows are retained in regeneration history. */
+function weekly_build_statement($periodEnd, array $plan, $runTs, array &$stats, $statementId = null, $adminId = null, $released = 0)
 {
+    if (!db()->inTransaction()) { throw new RuntimeException('Weekly statements require a transaction.'); }
     $cut = $periodEnd . ' 23:59:59';
     // A first observation is useful for later weeks even if no reliable old
     // updated_at exists. Use the real observation time, not a test clock.
     weekly_capture_plan_baseline($plan, now());
     $threshold = weekly_threshold_at_cutoff($plan, $cut);
     $min = (float)$plan['payout_min'];
-    q("INSERT INTO payout_statements (run_ts,period_date,total_gross,total_tds,total_admin,total_net,members_done,members_blocked,created_at)
-       VALUES (?,?,0,0,0,0,0,0,?)", [$runTs, $periodEnd, $runTs]);
-    $statementId = (int)db()->lastInsertId();
+    if ($statementId === null) {
+        q("INSERT INTO payout_statements (run_ts,period_date,total_gross,total_tds,total_admin,total_net,members_done,members_blocked,created_at)
+           VALUES (?,?,0,0,0,0,0,0,?)", [$runTs, $periodEnd, $runTs]);
+        $statementId = (int)db()->lastInsertId();
+    } else {
+        $statementId = (int)$statementId;
+        $current = (int)q_val("SELECT COUNT(*) FROM payout_statement_rows r
+                               LEFT JOIN weekly_payout_regeneration_rows h ON h.row_id=r.id
+                               WHERE r.statement_id=? AND h.row_id IS NULL", [$statementId]);
+        if ($current || (int)q_val("SELECT COUNT(*) FROM weekly_payout_qualifications WHERE statement_id=?", [$statementId])
+            || (int)q_val("SELECT COUNT(*) FROM weekly_payout_reservations WHERE statement_id=?", [$statementId])) {
+            throw new RuntimeException('The previous statement rows were not safely archived. No statement was changed.');
+        }
+    }
     $stats['statement_id'] = $statementId;
     $totGross = $totTds = $totAdmin = $totNet = 0.0;
     foreach (q_all("SELECT id FROM users ORDER BY id") as $candidate) {
@@ -281,18 +297,18 @@ function weekly_build_statement($periodEnd, array $plan, $runTs, array &$stats, 
         $totGross = round($totGross + $amount, 2); $totTds = round($totTds + $tds, 2);
         $totAdmin = round($totAdmin + $admin, 2); $totNet = round($totNet + $net, 2);
     }
-    q("UPDATE payout_statements SET total_gross=?,total_tds=?,total_admin=?,total_net=?,members_done=?,members_blocked=? WHERE id=?",
-      [$totGross,$totTds,$totAdmin,$totNet,$stats['created'],$stats['blocked'],$statementId]);
-    $sourceJson = null;
-    if ($source !== null) {
-        $sourceJson = json_encode($source['run'], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-        if ($sourceJson === false) { throw new RuntimeException('Unable to encode the original report audit.'); }
-    }
+    q("UPDATE payout_statements SET run_ts=?,total_gross=?,total_tds=?,total_admin=?,total_net=?,members_done=?,members_blocked=? WHERE id=?",
+      [$runTs,$totGross,$totTds,$totAdmin,$totNet,$stats['created'],$stats['blocked'],$statementId]);
+    // Preserve any pre-existing cross-statement lineage from older versions;
+    // in-place regenerations themselves are recorded separately below.
     q("INSERT INTO weekly_payout_generations
        (statement_id,period_end,source_statement_id,source_status,source_run_json,generated_by,generated_at,
         cutoff_threshold,threshold_source,excluded_ineligible,excluded_unverified,released_count)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", [$statementId,$periodEnd,$source['statement_id'] ?? null,
-        $source['status'] ?? null,$sourceJson,$adminId,$runTs,$threshold['value'],$threshold['source'],
+       VALUES (?,?,NULL,NULL,NULL,?,?,?,?,?,?,?)
+       ON DUPLICATE KEY UPDATE generated_by=VALUES(generated_by),generated_at=VALUES(generated_at),
+        cutoff_threshold=VALUES(cutoff_threshold),threshold_source=VALUES(threshold_source),
+        excluded_ineligible=VALUES(excluded_ineligible),excluded_unverified=VALUES(excluded_unverified),released_count=VALUES(released_count)",
+       [$statementId,$periodEnd,$adminId,$runTs,$threshold['value'],$threshold['source'],
         $stats['excluded_ineligible'],$stats['excluded_unverified'],$released]);
     return $statementId;
 }
@@ -339,12 +355,27 @@ function generate_payout_report($periodEnd = null, $asOf = null)
     return [$stats['outcome'] !== '', $runTs, $stats];
 }
 
-/** Supersede a current statement without editing its snapshot or paid payouts.
- * Old reservations are released (never refunded); paid and legacy held requests
- * remain consumed. A fresh report reserves only remaining cutoff entitlement. */
-function regenerate_weekly_payout_report($sourceId, $adminId)
+/** Token of the currently displayed contents of one statement. A successful
+ * regeneration advances it so a stale Paid/release/regenerate form fails closed. */
+function weekly_payout_generation_token($statementId)
 {
-    return db_tx(function () use ($sourceId, $adminId) {
+    return (int)q_val("SELECT COALESCE(MAX(id),0) FROM weekly_payout_regenerations WHERE statement_id=?", [(int)$statementId]);
+}
+
+function weekly_payout_audit_json($value)
+{
+    if ($value === null) { return null; }
+    $json = json_encode($value, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    if ($json === false) { throw new RuntimeException('Unable to encode the previous statement audit.'); }
+    return $json;
+}
+
+/** Refresh the existing statement id, preserving its previous rows and paid
+ * history. Reservations that were never debited are released, not refunded;
+ * already paid or legacy-held requests remain consumed exactly once. */
+function regenerate_weekly_payout_report($sourceId, $adminId, $expectedToken = 0)
+{
+    return db_tx(function () use ($sourceId, $adminId, $expectedToken) {
         if (!income_rules_ready(true)) { return [false, income_maintenance_message(), null]; }
         weekly_payout_require_storage();
         $admin = q_row("SELECT id FROM admins WHERE id=? AND role='superadmin' AND status='active' FOR UPDATE", [(int)$adminId]);
@@ -363,54 +394,113 @@ function regenerate_weekly_payout_report($sourceId, $adminId)
         if ($run && $run['status'] === 'legacy' && $run['statement_id'] !== null) {
             throw new RuntimeException('The legacy week marker is inconsistent; no statement was changed.');
         }
+        if ((int)$expectedToken < 0 || (int)$expectedToken !== weekly_payout_generation_token($sourceId)) {
+            return [false, 'This statement has changed since it was displayed. Refresh and review it before regenerating.', null];
+        }
         if ($run && $run['status'] === 'in_process') {
             return [false, 'This report is In Process. First confirm it Paid or explicitly release its reservations after checking any external transfer.', null];
         }
+        // A legacy week can contain several older statements. If any row
+        // claims a payout but its request is missing, belongs to another user,
+        // or has a different gross amount, we cannot safely determine what was
+        // already held or paid. Refuse rather than reserve it a second time.
+        $inconsistent = (int)q_val("SELECT COUNT(*) FROM payout_statement_rows r
+            JOIN payout_statements s ON s.id=r.statement_id
+            LEFT JOIN payouts p ON p.id=r.payout_id
+            WHERE s.period_date=? AND (r.payout_done NOT IN (0,1)
+                OR (r.payout_done=1 AND (p.id IS NULL OR p.user_id<>r.user_id OR p.amount<>r.gross))
+                OR (r.payout_done=0 AND r.payout_id IS NOT NULL))", [$period]);
+        if ($inconsistent) {
+            throw new RuntimeException('A statement for this week has inconsistent payout records. Review them with accounting; no statement was changed.');
+        }
         $plan = get_plan(true);
         if (!payout_settings_valid($plan)) { return [false, 'Payout settings are invalid; no statement was changed.', null]; }
-        $at = now(); $released = 0;
+        $generation = q_row("SELECT * FROM weekly_payout_generations WHERE statement_id=? FOR UPDATE", [(int)$sourceId]);
+        $at = now(); $released = 0; $rows = [];
         if ($run && $run['status'] !== 'legacy') {
             $rows = q_all("SELECT r.payout_id,r.user_id,r.amount AS reserved_amount,r.status AS reservation_status,
                                   p.user_id AS payout_user,p.amount,p.status AS payout_status
                            FROM weekly_payout_reservations r LEFT JOIN payouts p ON p.id=r.payout_id
                            WHERE r.statement_id=? ORDER BY r.user_id,r.payout_id FOR UPDATE", [(int)$sourceId]);
-            $created = (int)q_val("SELECT COUNT(*) FROM payout_statement_rows WHERE statement_id=? AND payout_done=1", [(int)$sourceId]);
+            $created = (int)q_val("SELECT COUNT(*) FROM payout_statement_rows s
+                                  LEFT JOIN weekly_payout_regeneration_rows h ON h.row_id=s.id
+                                  WHERE s.statement_id=? AND s.payout_done=1 AND h.row_id IS NULL", [(int)$sourceId]);
             $linked = (int)q_val("SELECT COUNT(*) FROM payout_statement_rows s JOIN weekly_payout_reservations r
                                  ON r.payout_id=s.payout_id AND r.statement_id=s.statement_id AND r.user_id=s.user_id AND r.amount=s.gross
-                                 WHERE s.statement_id=? AND s.payout_done=1", [(int)$sourceId]);
+                                 LEFT JOIN weekly_payout_regeneration_rows h ON h.row_id=s.id
+                                 WHERE s.statement_id=? AND s.payout_done=1 AND h.row_id IS NULL", [(int)$sourceId]);
             if ($created !== count($rows) || $linked !== count($rows)) {
                 throw new RuntimeException('Weekly statement and reservation records do not match; no statement was changed.');
-            }
-            foreach ($rows as $row) {
-                if ((int)$row['payout_user'] !== (int)$row['user_id']
-                    || abs((float)$row['amount'] - (float)$row['reserved_amount']) >= 0.001) {
-                    throw new RuntimeException('A weekly reservation is inconsistent; no statement was changed.');
-                }
-                if ($row['reservation_status'] === 'released' && $row['payout_status'] === 'rejected') { continue; }
-                if ($run['status'] === 'paid' && $row['reservation_status'] === 'paid' && $row['payout_status'] === 'paid') { continue; }
-                if ($run['status'] !== 'unpaid' || $row['reservation_status'] !== 'reserved' || $row['payout_status'] !== 'pending') {
-                    throw new RuntimeException('A weekly reservation state is inconsistent; no statement was changed.');
-                }
-                $reason = 'Unpaid: reservation released for statement regeneration; no wallet refund or debit.';
-                q("UPDATE payouts SET status='rejected',reject_reason=?,processed_by=? WHERE id=?", [$reason,(int)$adminId,$row['payout_id']]);
-                q("UPDATE weekly_payout_reservations SET status='released',settled_at=? WHERE payout_id=?", [$at,$row['payout_id']]);
-                $released++;
             }
         } elseif ((int)q_val("SELECT COUNT(*) FROM weekly_payout_reservations WHERE statement_id=?", [(int)$sourceId]) > 0) {
             throw new RuntimeException('This statement has unlinked weekly reservations; no statement was changed.');
         }
+
+        // Keep the header, report state, actor and timestamp before any row is
+        // changed. Original payout_statement_rows remain in place and are linked
+        // to this audit event; they are not additional payout statements.
+        q("INSERT INTO weekly_payout_regenerations
+           (statement_id,previous_token,regenerated_at,regenerated_by,previous_status,statement_json,run_json,generation_json,released_count)
+           VALUES (?,?,?,?,?,?,?,?,0)", [(int)$sourceId,(int)$expectedToken,$at,(int)$adminId,$run['status'] ?? 'legacy',
+            weekly_payout_audit_json($source),weekly_payout_audit_json($run),weekly_payout_audit_json($generation)]);
+        $historyId = (int)db()->lastInsertId();
+        // Snapshot each linked request BEFORE releasing any reservation. This
+        // also preserves the state of legacy held requests, whose status may
+        // later be changed by individual processing.
+        q("INSERT INTO weekly_payout_regeneration_rows
+           (row_id,regeneration_id,payout_status_at_regen,payout_paid_at_regen,payout_processed_by_regen,payout_reason_at_regen)
+           SELECT r.id,?,p.status,p.paid_at,p.processed_by,p.reject_reason FROM payout_statement_rows r
+           LEFT JOIN payouts p ON p.id=r.payout_id AND p.user_id=r.user_id
+           LEFT JOIN weekly_payout_regeneration_rows h ON h.row_id=r.id
+           WHERE r.statement_id=? AND h.row_id IS NULL", [$historyId,(int)$sourceId]);
+        foreach ($rows as $row) {
+            if ((int)$row['payout_user'] !== (int)$row['user_id']
+                || abs((float)$row['amount'] - (float)$row['reserved_amount']) >= 0.001) {
+                throw new RuntimeException('A weekly reservation is inconsistent; no statement was changed.');
+            }
+            if ($row['reservation_status'] === 'released' && $row['payout_status'] === 'rejected') {
+                // Already released; retain its original terminal state.
+            } elseif ($run['status'] === 'paid' && $row['reservation_status'] === 'paid' && $row['payout_status'] === 'paid') {
+                // Preserve the existing paid payout and its ledger unchanged.
+            } elseif ($run['status'] === 'unpaid' && $row['reservation_status'] === 'reserved' && $row['payout_status'] === 'pending') {
+                $reason = 'Unpaid: reservation released for statement regeneration; no wallet refund or debit.';
+                q("UPDATE payouts SET status='rejected',reject_reason=?,processed_by=? WHERE id=?", [$reason,(int)$adminId,$row['payout_id']]);
+                q("UPDATE weekly_payout_reservations SET status='released',settled_at=? WHERE payout_id=?", [$at,$row['payout_id']]);
+                $released++;
+            } else {
+                throw new RuntimeException('A weekly reservation state is inconsistent; no statement was changed.');
+            }
+            // The active table has a unique (statement,user) key. Move each
+            // terminal reservation to an exact audit record so a new current
+            // reservation can use the same statement and member safely.
+            $archived = q("INSERT INTO weekly_payout_reservation_archive
+                           (payout_id,regeneration_id,statement_id,user_id,amount,status,prior_reservation_status,prior_payout_status,created_at,settled_at)
+                           SELECT payout_id,?,statement_id,user_id,amount,status,?,?,created_at,settled_at
+                           FROM weekly_payout_reservations WHERE payout_id=? AND status IN ('paid','released')",
+                [$historyId,$row['reservation_status'],$row['payout_status'],$row['payout_id']])->rowCount();
+            if ($archived !== 1 || q("DELETE FROM weekly_payout_reservations WHERE payout_id=?", [$row['payout_id']])->rowCount() !== 1) {
+                throw new RuntimeException('A weekly reservation could not be archived; no statement was changed.');
+            }
+        }
+        q("INSERT INTO weekly_payout_regeneration_qualifications
+           (regeneration_id,statement_id,user_id,self_bv,observed_at,observation_source,bv_log_id,green_threshold,threshold_source,qualification_rule)
+           SELECT ?,statement_id,user_id,self_bv,observed_at,observation_source,bv_log_id,green_threshold,threshold_source,qualification_rule
+           FROM weekly_payout_qualifications WHERE statement_id=?", [$historyId,(int)$sourceId]);
+        q("DELETE FROM weekly_payout_qualifications WHERE statement_id=?", [(int)$sourceId]);
+        q("UPDATE weekly_payout_regenerations SET released_count=? WHERE id=?", [$released,$historyId]);
+
         $stats = weekly_empty_stats($period); $stats['released'] = $released;
-        $old = ['statement_id' => (int)$sourceId, 'status' => $run['status'] ?? 'legacy', 'run' => $run];
-        $newId = weekly_build_statement($period, $plan, $at, $stats, $old, (int)$adminId, $released);
+        weekly_build_statement($period, $plan, $at, $stats, (int)$sourceId, (int)$adminId, $released);
         if ($run) {
             q("UPDATE weekly_payout_runs SET statement_id=?,status='unpaid',created_at=?,in_process_at=NULL,in_process_by=NULL,paid_at=NULL,paid_by=NULL WHERE period_end=?",
-                [$newId,$at,$period]);
+                [(int)$sourceId,$at,$period]);
         } else {
-            q("INSERT INTO weekly_payout_runs (period_end,statement_id,status,created_at) VALUES (?,?,'unpaid',?)", [$period,$newId,$at]);
+            q("INSERT INTO weekly_payout_runs (period_end,statement_id,status,created_at) VALUES (?,?,'unpaid',?)", [$period,(int)$sourceId,$at]);
         }
         $stats['outcome'] = 'regenerated';
-        return [true, 'Statement regenerated as #' . $newId . '. Original payments and history were retained; '
-            . $released . ' unpaid reservation(s) were released without a debit or refund. The new statement covers only remaining eligible income. No bank transfer was sent.', $stats];
+        $stats['generation_token'] = $historyId;
+        return [true, 'Statement #' . (int)$sourceId . ' was regenerated in place. Its earlier contents and payments remain in regeneration history; '
+            . $released . ' unpaid reservation(s) were released without a debit or refund. Only remaining eligible income is included. No bank transfer was sent.', $stats];
     });
 }
 
@@ -473,15 +563,18 @@ function weekly_report_status($status)
 
 /** Paid is a bookkeeping confirmation, not a bank transfer. All eligible
  * rows settle in one transaction; no row can be debited a second time. */
-function process_weekly_payout_report($statementId, $action, $adminId)
+function process_weekly_payout_report($statementId, $action, $adminId, $expectedToken = 0)
 {
-    return db_tx(function () use ($statementId, $action, $adminId) {
+    return db_tx(function () use ($statementId, $action, $adminId, $expectedToken) {
         if (!income_rules_ready(true)) { return [false, income_maintenance_message()]; }
         weekly_payout_require_storage();
         $admin = q_row("SELECT id FROM admins WHERE id=? AND role='superadmin' AND status='active' FOR UPDATE", [(int)$adminId]);
         if (!$admin) { return [false, 'An active superadmin is required.']; }
         $run = q_row("SELECT * FROM weekly_payout_runs WHERE statement_id=? FOR UPDATE", [(int)$statementId]);
         if (!$run || $run['status'] === 'legacy') { return [false, 'Only new automatic weekly reports can be processed as a batch.']; }
+        if ((int)$expectedToken < 0 || (int)$expectedToken !== weekly_payout_generation_token($statementId)) {
+            return [false, 'This statement has changed since it was displayed. Refresh and review it before processing.'];
+        }
         if ($run['status'] === 'paid') { return [false, 'This report is already marked paid; no balance was changed.']; }
         if ($action === 'in_process') {
             if ($run['status'] === 'in_process') { return [true, 'Report is already in process.']; }
@@ -497,10 +590,13 @@ function process_weekly_payout_report($statementId, $action, $adminId)
                               p.user_id AS payout_user,p.amount,p.status AS payout_status,p.bank_name,p.bank_account_no,p.bank_ifsc,p.bank_holder
                        FROM weekly_payout_reservations r LEFT JOIN payouts p ON p.id=r.payout_id
                        WHERE r.statement_id=? ORDER BY r.user_id,r.payout_id FOR UPDATE", [(int)$statementId]);
-        $createdRows = (int)q_val("SELECT COUNT(*) FROM payout_statement_rows WHERE statement_id=? AND payout_done=1", [(int)$statementId]);
+        $createdRows = (int)q_val("SELECT COUNT(*) FROM payout_statement_rows s
+                                   LEFT JOIN weekly_payout_regeneration_rows h ON h.row_id=s.id
+                                   WHERE s.statement_id=? AND s.payout_done=1 AND h.row_id IS NULL", [(int)$statementId]);
         $linkedRows = (int)q_val("SELECT COUNT(*) FROM payout_statement_rows s JOIN weekly_payout_reservations r
                                  ON r.payout_id=s.payout_id AND r.statement_id=s.statement_id AND r.user_id=s.user_id AND r.amount=s.gross
-                                 WHERE s.statement_id=? AND s.payout_done=1", [(int)$statementId]);
+                                 LEFT JOIN weekly_payout_regeneration_rows h ON h.row_id=s.id
+                                 WHERE s.statement_id=? AND s.payout_done=1 AND h.row_id IS NULL", [(int)$statementId]);
         if ($createdRows !== count($rows) || $linkedRows !== count($rows)) {
             throw new RuntimeException('Weekly statement and reservation records do not match. No report payments were recorded.');
         }

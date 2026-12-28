@@ -19,6 +19,8 @@ function seed_database($fresh = false)
     /* ---------------------------------------------------------------- */
     if ($fresh) {
         $tables = ['reward_delivery_status', 'reward_delivery_events',
+                   'weekly_payout_reservation_archive', 'weekly_payout_regeneration_qualifications',
+                   'weekly_payout_regeneration_rows', 'weekly_payout_regenerations',
                    'weekly_payout_qualifications', 'weekly_payout_generations',
                    'weekly_payout_plan_history', 'weekly_payout_bv_baselines',
                    'weekly_payout_reservations', 'weekly_payout_runs',

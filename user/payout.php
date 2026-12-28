@@ -42,7 +42,7 @@ $admPct = rtrim(rtrim(number_format((float)$plan['admin_charge_percent'], 2, '.'
         <thead><tr><th>Week</th><th>Gross at generation</th><th>Net at generation</th><th>Your payout status</th><th></th></tr></thead><tbody>
         <?php foreach ($recentStatements as $st): ?>
         <tr>
-            <td><?= payout_statement_week_label($st) ?><?php if ($st['superseded_by']): ?><br><small>Historical / superseded</small><?php endif; ?></td><td><?= money($st['gross']) ?></td><td><?= money($st['net']) ?></td>
+            <td><?= payout_statement_week_label($st) ?><?php if ($st['superseded_by']): ?><br><small>Historical / superseded</small><?php elseif ($st['history_id']): ?><br><small>Earlier historical payout</small><?php endif; ?></td><td><?= money($st['gross']) ?></td><td><?= money($st['net']) ?></td>
             <td><?php [$label, $style] = payout_statement_status($st); ?><?= badge($label, $style) ?>
                 <?php if (!empty($st['payout_reason']) || (!(int)$st['payout_done'] && $st['reason'])): ?><br><small><?= e($st['payout_reason'] ?: $st['reason']) ?></small><?php endif; ?></td>
             <td><a class="btn btn-outline btn-sm" href="receipt.php?statement=<?= (int)$st['id'] ?>">View</a></td>

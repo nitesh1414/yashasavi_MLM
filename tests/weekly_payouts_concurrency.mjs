@@ -262,19 +262,21 @@ try {
   await reset();
   const original = await json('generate_payout_report()');
   const originalId = original[2].statement_id;
-  const revisions = await Promise.all(Array.from({ length: 4 }, () => json(`regenerate_weekly_payout_report(${originalId},1)`)));
+  const revisions = await Promise.all(Array.from({ length: 4 }, () => json(`regenerate_weekly_payout_report(${originalId},1,0)`)));
   s = await state();
-  check(revisions.filter(x => x[0]).length === 1 && +s.statements === 2 && +s.payouts === 2
+  check(revisions.filter(x => x[0]).length === 1 && +s.statements === 1 && +s.payouts === 2
       && +s.rejected === 1 && +s.reserved === 1000 && +s.wallet_balance === 1000 && +s.payout_debits === 0 && +s.refunds === 0,
-    'simultaneous regeneration of one source creates one revision and one replacement reservation');
-  const revisionId = revisions.find(x => x[0])[2].statement_id;
+    'simultaneous regeneration updates one statement once and creates one replacement reservation');
+  const revision = revisions.find(x => x[0])[2];
+  check(revision.statement_id === originalId && revision.generation_token > 0,
+    'concurrent regeneration keeps the statement ID and issues a fresh generation token');
   const oldVsNew = await Promise.all([
-    json(`process_weekly_payout_report(${originalId},'paid',1)`),
-    json(`process_weekly_payout_report(${revisionId},'paid',1)`)
+    json(`process_weekly_payout_report(${originalId},'paid',1,0)`),
+    json(`process_weekly_payout_report(${originalId},'paid',1,${revision.generation_token})`)
   ]);
   s = await state();
   check(!oldVsNew[0][0] && oldVsNew[1][0] && +s.paid === 1 && +s.payout_debits === 1 && +s.wallet_balance === 0,
-    'a superseded statement cannot race its replacement into a second payment');
+    'a stale payment form cannot race the refreshed statement into a second payment');
 
   await reset();
   const paidRaceSource = await json('generate_payout_report()');
@@ -284,10 +286,36 @@ try {
     json(`process_weekly_payout_report(${paidRaceId},'paid',1)`)
   ]);
   s = await state();
-  check(regenRace[0] && +s.statements === 2 && +s.payout_debits <= 1 && +s.refunds === 0
+  check(regenRace[0] && regenRace[2].statement_id === paidRaceId && +s.statements === 1 && +s.payout_debits <= 1 && +s.refunds === 0
       && ((paymentRace[0] && +s.paid === 1 && +s.reserved === 0 && +s.wallet_balance === 0)
         || (!paymentRace[0] && +s.paid === 0 && +s.reserved === 1000 && +s.wallet_balance === 1000)),
-    'concurrent Paid and regeneration serialize into either the original payment or one unpaid replacement');
+    'concurrent Paid and in-place regeneration serialize into either the original payment or one unpaid replacement');
+
+  await reset();
+  const processRaceSource = await json('generate_payout_report()');
+  const processRaceId = processRaceSource[2].statement_id;
+  const [regenProcessRace, inProcessRace] = await Promise.all([
+    json(`regenerate_weekly_payout_report(${processRaceId},1,0)`),
+    json(`process_weekly_payout_report(${processRaceId},'in_process',1,0)`)
+  ]);
+  s = await state();
+  const processRun = await json(`q_row('SELECT status FROM weekly_payout_runs WHERE statement_id=${processRaceId}')`);
+  check(+s.statements === 1 && +s.reserved === 1000 && +s.payout_debits === 0 && +s.refunds === 0
+      && ((regenProcessRace[0] && !inProcessRace[0] && processRun.status === 'unpaid')
+        || (!regenProcessRace[0] && inProcessRace[0] && processRun.status === 'in_process')),
+    'In Process and regeneration cannot both act on different contents of the same statement');
+
+  await reset();
+  const releaseRaceSource = await json('generate_payout_report()');
+  const releaseRaceId = releaseRaceSource[2].statement_id;
+  const [regenReleaseRace, releaseRace] = await Promise.all([
+    json(`regenerate_weekly_payout_report(${releaseRaceId},1,0)`),
+    json(`process_weekly_payout_report(${releaseRaceId},'release',1,0)`)
+  ]);
+  s = await state();
+  check(regenReleaseRace[0] && regenReleaseRace[2].statement_id === releaseRaceId && +s.statements === 1
+      && +s.reserved === 1000 && +s.wallet_balance === 1000 && +s.payout_debits === 0 && +s.refunds === 0,
+    'release and regeneration cannot release a freshly replaced reservation or create a refund');
 
   await reset();
   const regenKycSource = await json('generate_payout_report()');

@@ -33,9 +33,10 @@ $requestable = min($eligible, $spendable);
 $bankComplete = trim((string)$u['bank_name']) !== '' && trim((string)$u['bank_account_no']) !== '' && trim((string)$u['bank_ifsc']) !== '';
 $kycComplete = $u['kyc_status'] === 'verified';
 $myStatements = member_payout_statements($u['id']);
-$rows = q_all("SELECT p.*, wr.status AS reservation_status, w.status AS report_status FROM payouts p
+$rows = q_all("SELECT p.*, COALESCE(wr.status,ar.status) AS reservation_status, w.status AS report_status FROM payouts p
                LEFT JOIN weekly_payout_reservations wr ON wr.payout_id=p.id
-               LEFT JOIN weekly_payout_runs w ON w.statement_id=wr.statement_id
+               LEFT JOIN weekly_payout_reservation_archive ar ON ar.payout_id=p.id
+               LEFT JOIN weekly_payout_runs w ON w.statement_id=COALESCE(wr.statement_id,ar.statement_id)
                WHERE p.user_id = ? ORDER BY p.id DESC", [$u['id']]);
 
 /* A gross entitlement view, distinct from the actual wallet ledger. */
@@ -160,7 +161,7 @@ $adminFee = (float)$plan['admin_charge_percent'];
 <div class="card" id="weekly-statements">
     <div class="card-title">📊 My Weekly Payout Statements</div>
     <p class="form-hint" style="margin:6px 0 10px">Weekly reports are generated after Saturday closes. Your ID must have been green or your Self BV at least 3,000 by that Saturday; manual activation alone does not qualify a red ID.
-        Earlier unpaid eligible income can carry forward once qualified. Amounts are generation snapshots; superseded snapshots are retained as history, not new payments.
+        Earlier unpaid eligible income can carry forward once qualified. A regenerated statement keeps the same number; earlier payout history remains available.
         Deductions on unpaid or released rows have not been applied as payments.</p>
     <?php if (!$myStatements): ?>
         <div class="empty-state"><span class="es-ico">📊</span>No payout statements yet. Your weekly statement appears here
@@ -174,9 +175,9 @@ $adminFee = (float)$plan['admin_charge_percent'];
             <tbody>
 <?php foreach ($myStatements as $st): ?>
             <tr>
-                <td><b>#<?= (int)$st['id'] ?></b><?php if ($st['superseded_by']): ?><br><small>Historical / superseded</small><?php endif; ?></td>
+                <td><b>#<?= (int)$st['id'] ?></b><?php if ($st['superseded_by']): ?><br><small>Historical / superseded</small><?php elseif ($st['history_id']): ?><br><small>Earlier historical payout</small><?php endif; ?></td>
                 <td><?= payout_statement_week_label($st) ?></td>
-                <td><?= dmy($st['run_ts'], true) ?></td>
+                <td><?= dmy($st['display_run_ts'], true) ?></td>
                 <td><?= $st['kyc_status'] === 'verified' ? badge('Completed', 'success') : badge('Not completed', 'danger') ?></td>
                 <td><?= (int)$st['bank_ok'] ? badge('Completed', 'success') : badge('Not completed', 'danger') ?></td>
                 <td><?= money($st['gross']) ?></td>
