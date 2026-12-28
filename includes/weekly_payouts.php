@@ -16,7 +16,8 @@ function weekly_payout_require_storage()
         'weekly_payout_runs', 'weekly_payout_reservations', 'bv_logs', 'weekly_payout_bv_baselines',
         'weekly_payout_plan_history', 'weekly_payout_generations', 'weekly_payout_qualifications',
         'weekly_payout_regenerations', 'weekly_payout_regeneration_rows',
-        'weekly_payout_regeneration_qualifications', 'weekly_payout_reservation_archive'];
+        'weekly_payout_regeneration_qualifications', 'weekly_payout_reservation_archive',
+        'weekly_payout_statement_hides'];
     $marks = implode(',', array_fill(0, count($tables), '?'));
     $engines = [];
     foreach (q_all("SELECT TABLE_NAME, ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ($marks)", $tables) as $row) {
@@ -373,9 +374,9 @@ function weekly_payout_audit_json($value)
 /** Refresh the existing statement id, preserving its previous rows and paid
  * history. Reservations that were never debited are released, not refunded;
  * already paid or legacy-held requests remain consumed exactly once. */
-function regenerate_weekly_payout_report($sourceId, $adminId, $expectedToken = 0)
+function regenerate_weekly_payout_report($sourceId, $adminId, $expectedToken = 0, $expectedVisibility = '0:0')
 {
-    return db_tx(function () use ($sourceId, $adminId, $expectedToken) {
+    return db_tx(function () use ($sourceId, $adminId, $expectedToken, $expectedVisibility) {
         if (!income_rules_ready(true)) { return [false, income_maintenance_message(), null]; }
         weekly_payout_require_storage();
         $admin = q_row("SELECT id FROM admins WHERE id=? AND role='superadmin' AND status='active' FOR UPDATE", [(int)$adminId]);
@@ -396,6 +397,12 @@ function regenerate_weekly_payout_report($sourceId, $adminId, $expectedToken = 0
         }
         if ((int)$expectedToken < 0 || (int)$expectedToken !== weekly_payout_generation_token($sourceId)) {
             return [false, 'This statement has changed since it was displayed. Refresh and review it before regenerating.', null];
+        }
+        if (!is_string($expectedVisibility) || !hash_equals(weekly_payout_visibility_version($sourceId), $expectedVisibility)) {
+            return [false, 'The statement visibility changed. Refresh and review it before regenerating.', null];
+        }
+        if (weekly_payout_statement_hidden($sourceId)) {
+            return [false, 'This statement is hidden. Restore it before regenerating the week.', null];
         }
         if ($run && $run['status'] === 'in_process') {
             return [false, 'This report is In Process. First confirm it Paid or explicitly release its reservations after checking any external transfer.', null];
@@ -563,9 +570,9 @@ function weekly_report_status($status)
 
 /** Paid is a bookkeeping confirmation, not a bank transfer. All eligible
  * rows settle in one transaction; no row can be debited a second time. */
-function process_weekly_payout_report($statementId, $action, $adminId, $expectedToken = 0)
+function process_weekly_payout_report($statementId, $action, $adminId, $expectedToken = 0, $expectedVisibility = '0:0')
 {
-    return db_tx(function () use ($statementId, $action, $adminId, $expectedToken) {
+    return db_tx(function () use ($statementId, $action, $adminId, $expectedToken, $expectedVisibility) {
         if (!income_rules_ready(true)) { return [false, income_maintenance_message()]; }
         weekly_payout_require_storage();
         $admin = q_row("SELECT id FROM admins WHERE id=? AND role='superadmin' AND status='active' FOR UPDATE", [(int)$adminId]);
@@ -574,6 +581,9 @@ function process_weekly_payout_report($statementId, $action, $adminId, $expected
         if (!$run || $run['status'] === 'legacy') { return [false, 'Only new automatic weekly reports can be processed as a batch.']; }
         if ((int)$expectedToken < 0 || (int)$expectedToken !== weekly_payout_generation_token($statementId)) {
             return [false, 'This statement has changed since it was displayed. Refresh and review it before processing.'];
+        }
+        if (!is_string($expectedVisibility) || !hash_equals(weekly_payout_visibility_version($statementId), $expectedVisibility)) {
+            return [false, 'The statement visibility changed. Refresh and review it before processing.'];
         }
         if ($run['status'] === 'paid') { return [false, 'This report is already marked paid; no balance was changed.']; }
         if ($action === 'in_process') {

@@ -5,7 +5,8 @@
  * YASH_TEST_DB=yash_test_weekly YASH_TEST_ALLOW_RESET=1 php tests/weekly_payouts_test.php lifecycle
  * Repeat for scheduling, auto_visit, legacy, upgrade, reconciliation, rollback,
  * multiweek, eligibility, kyc, storage, cutoff, plan_history, baseline,
- * regeneration, regeneration_legacy, regeneration_chain, regeneration_rollback, and cutoff_settlement.
+ * regeneration, regeneration_legacy, regeneration_chain, regeneration_rollback,
+ * cutoff_settlement, and visibility.
  * Each scenario drops and reseeds all application tables in its test database.
  */
 define('YASH_CLI', true);
@@ -23,7 +24,7 @@ require __DIR__ . '/../install/seed.php';
 $scenario = defined('WEEKLY_TEST_SCENARIO') ? WEEKLY_TEST_SCENARIO : ($argv[1] ?? '');
 $scenarios = ['lifecycle', 'scheduling', 'auto_visit', 'legacy', 'upgrade', 'reconciliation', 'rollback', 'multiweek',
     'eligibility', 'kyc', 'storage', 'cutoff', 'plan_history', 'baseline', 'regeneration', 'regeneration_legacy',
-    'regeneration_chain', 'regeneration_rollback', 'cutoff_settlement'];
+    'regeneration_chain', 'regeneration_rollback', 'cutoff_settlement', 'visibility'];
 if (!in_array($scenario, $scenarios, true)) {
     fwrite(STDERR, 'Choose a scenario: ' . implode(', ', $scenarios) . "\n"); exit(1);
 }
@@ -109,6 +110,19 @@ function w_row($statementId, $userId)
 {
     foreach (payout_statement_rows($statementId) as $row) { if ((int)$row['user_id'] === (int)$userId) { return $row; } }
     return null;
+}
+function w_visibility_financial_digest()
+{
+    $tables = ['users'=>'id', 'commissions'=>'id', 'wallet_transactions'=>'id', 'payouts'=>'id',
+        'payout_statements'=>'id', 'payout_statement_rows'=>'id', 'weekly_payout_runs'=>'period_end',
+        'weekly_payout_reservations'=>'payout_id', 'weekly_payout_generations'=>'statement_id',
+        'weekly_payout_qualifications'=>'statement_id,user_id', 'weekly_payout_regenerations'=>'id',
+        'weekly_payout_regeneration_rows'=>'row_id', 'weekly_payout_regeneration_qualifications'=>'regeneration_id,user_id',
+        'weekly_payout_reservation_archive'=>'payout_id', 'weekly_payout_bv_baselines'=>'user_id',
+        'weekly_payout_plan_history'=>'id', 'bv_logs'=>'id'];
+    $state = [];
+    foreach ($tables as $table => $order) { $state[$table] = q_all("SELECT * FROM $table ORDER BY $order"); }
+    return hash('sha256', weekly_payout_audit_json($state));
 }
 
 w_qualified(1);
@@ -300,7 +314,7 @@ if ($scenario === 'upgrade') {
     $payoutHash = w_digest('SELECT * FROM payouts ORDER BY id');
     $statementHash = w_digest('SELECT * FROM payout_statements ORDER BY id');
     $rowHash = w_digest('SELECT * FROM payout_statement_rows ORDER BY id');
-    foreach (['weekly_payout_reservation_archive','weekly_payout_regeneration_qualifications','weekly_payout_regeneration_rows','weekly_payout_regenerations',
+    foreach (['weekly_payout_statement_hides','weekly_payout_reservation_archive','weekly_payout_regeneration_qualifications','weekly_payout_regeneration_rows','weekly_payout_regenerations',
               'weekly_payout_qualifications','weekly_payout_generations','weekly_payout_plan_history',
               'weekly_payout_bv_baselines','weekly_payout_reservations','weekly_payout_runs'] as $table) {
         db()->exec('DROP TABLE ' . $table);
@@ -310,8 +324,8 @@ if ($scenario === 'upgrade') {
     w_check($failed, 'missing reservation storage fails closed');
     w_eq(q_val('SELECT wallet_balance FROM users WHERE id=1'), 400, 'missing storage cannot cause a partial debit');
     $sql = file_get_contents(__DIR__ . '/../DATABASE_CHANGES.sql');
-    preg_match_all('/CREATE TABLE IF NOT EXISTS (?:weekly_payout_runs|weekly_payout_reservations|weekly_payout_bv_baselines|weekly_payout_plan_history|weekly_payout_generations|weekly_payout_qualifications|weekly_payout_regenerations|weekly_payout_regeneration_rows|weekly_payout_regeneration_qualifications|weekly_payout_reservation_archive)\s*\(.*?\) ENGINE=InnoDB[^;]*;/s', $sql, $matches);
-    w_eq(count($matches[0]), 10, 'deployment SQL defines weekly storage, evidence and in-place history tables');
+    preg_match_all('/CREATE TABLE IF NOT EXISTS (?:weekly_payout_runs|weekly_payout_reservations|weekly_payout_bv_baselines|weekly_payout_plan_history|weekly_payout_generations|weekly_payout_qualifications|weekly_payout_regenerations|weekly_payout_regeneration_rows|weekly_payout_regeneration_qualifications|weekly_payout_reservation_archive|weekly_payout_statement_hides)\s*\(.*?\) ENGINE=InnoDB[^;]*;/s', $sql, $matches);
+    w_eq(count($matches[0]), 11, 'deployment SQL defines weekly storage, evidence, history and visibility tables');
     foreach ([1, 2] as $attempt) { foreach ($matches[0] as $ddl) { db()->exec($ddl); } }
     w_eq(w_digest('SELECT * FROM payouts ORDER BY id'), $payoutHash, 'additive migration preserves legacy payout records');
     w_eq(w_digest('SELECT * FROM payout_statements ORDER BY id'), $statementHash, 'additive migration preserves legacy statement headers');
@@ -479,6 +493,16 @@ if ($scenario === 'storage') {
     try { debit_wallet(1, 1, 'admin', null, 'Test'); w_check(false, 'nontransactional archive storage must fail'); }
     catch (RuntimeException $ex) { w_check(strpos($ex->getMessage(), 'weekly_payout_reservation_archive') !== false, 'nontransactional history archive is refused'); }
     db()->exec('ALTER TABLE weekly_payout_reservation_archive ENGINE=InnoDB');
+    db()->exec('ALTER TABLE weekly_payout_statement_hides ENGINE=MyISAM');
+    try { weekly_payout_visibility_preview(1); w_check(false, 'nontransactional visibility storage must fail'); }
+    catch (RuntimeException $ex) { w_check(strpos($ex->getMessage(), 'weekly_payout_statement_hides') !== false, 'nontransactional visibility history is refused'); }
+    db()->exec('ALTER TABLE weekly_payout_statement_hides ENGINE=InnoDB');
+    db()->exec('DROP TABLE weekly_payout_statement_hides');
+    try { debit_wallet(1, 1, 'admin', null, 'Test'); w_check(false, 'missing visibility storage must fail'); }
+    catch (RuntimeException $ex) { w_check(strpos($ex->getMessage(), 'weekly_payout_statement_hides') !== false, 'missing visibility history is refused'); }
+    foreach (install_schema() as $ddl) {
+        if (strpos($ddl, 'CREATE TABLE IF NOT EXISTS weekly_payout_statement_hides') === 0) { db()->exec($ddl); }
+    }
     db()->exec('DROP TABLE weekly_payout_regeneration_rows');
     try { debit_wallet(1, 1, 'admin', null, 'Test'); w_check(false, 'missing audit storage must fail'); }
     catch (RuntimeException $ex) { w_check(strpos($ex->getMessage(), 'weekly_payout_regeneration_rows') !== false, 'missing regeneration audit storage is refused'); }
@@ -866,6 +890,136 @@ if ($scenario === 'cutoff_settlement') {
     w_eq(w_digest('SELECT * FROM weekly_payout_qualifications WHERE statement_id='.(int)$sid),$audit,'original qualification audit remains intact');
     [$ok,$msg,$revision]=regenerate_weekly_payout_report($sid,1);
     w_check($ok && !w_row($revision['statement_id'],1),'regeneration excludes the member when cutoff evidence is now missing');
+}
+
+if ($scenario === 'visibility') {
+    [$sat,$old] = w_dates(); w_bank(1); w_earning(1,'binary',1000,$old);
+    [$ok,$ts,$first] = generate_payout_report($sat); $sid = $first['statement_id'];
+    [$ok,$message,$refreshed] = regenerate_weekly_payout_report($sid,1,0); $generation = $refreshed['generation_token'];
+    w_check($ok && $generation > 0, 'visibility fixture contains a current and an archived reservation');
+    $business = w_visibility_financial_digest();
+    $review = weekly_payout_visibility_preview($sid); $reviewToken = weekly_payout_visibility_token($review);
+    w_check((int)$review['rows']['current_rows'] === 1 && (int)$review['rows']['historical_rows'] === 1
+        && (int)$review['payouts']['pending'] === 1 && (int)$review['payouts']['rejected'] === 1
+        && (float)$review['payouts']['pending_gross'] === 1000.0
+        && (int)$review['reservations']['reserved'] === 1 && (float)$review['reservations']['reserved_gross'] === 1000.0
+        && (int)$review['archived_reservations']['released'] === 1
+        && $review['qualifications']['current'] === 1 && $review['qualifications']['historical'] === 1
+        && (int)$review['regenerations']['total'] === 1,
+        'dependency review covers current and archived rows, payout statuses, reserved amounts and evidence');
+    w_check(weekly_payout_visibility_preview(999999) === null && weekly_payout_visibility_version($sid) === '0:0',
+        'a missing statement cannot be reviewed and an untouched statement has its initial visibility version');
+    w_check(!weekly_payout_hide_statement($sid,2,$reviewToken)[0]
+        && !weekly_payout_hide_statement(999999,1,$reviewToken)[0]
+        && !weekly_payout_hide_statement($sid,1,'invalid')[0],
+        'a non-superadmin, missing statement or invalid dependency token cannot hide a statement');
+    $payoutId = w_row($sid,1)['payout_id'];
+    $bankHolder = q_val('SELECT bank_holder FROM payouts WHERE id=?',[$payoutId]);
+    q('UPDATE payouts SET bank_holder=? WHERE id=?',['Changed test holder',$payoutId]); // simulate an out-of-band edit with unchanged counts
+    $changedReview = weekly_payout_visibility_preview($sid);
+    w_check($changedReview['payouts'] === $review['payouts'] && $changedReview['reservations'] === $review['reservations']
+        && $changedReview['dependency_fingerprint'] !== $review['dependency_fingerprint']
+        && !weekly_payout_hide_statement($sid,1,$reviewToken)[0],
+        'a changed linked record invalidates the review even when dependency counts and amounts are unchanged');
+    q('UPDATE payouts SET bank_holder=? WHERE id=?',[$bankHolder,$payoutId]);
+    q("UPDATE admins SET status='blocked' WHERE id=1");
+    w_check(!weekly_payout_hide_statement($sid,1,$reviewToken)[0], 'a blocked superadmin cannot hide');
+    q("UPDATE admins SET status='active' WHERE id=1");
+    w_eq(w_visibility_financial_digest(),$business,'review and refused hides leave all financial and evidence records intact');
+    w_check(process_weekly_payout_report($sid,'in_process',1,$generation)[0], 'a reviewed report can independently enter In Process');
+    $inProcess = w_visibility_financial_digest();
+    w_check(!weekly_payout_hide_statement($sid,1,$reviewToken)[0]
+        && (int)q_val('SELECT COUNT(*) FROM weekly_payout_statement_hides') === 0,
+        'a status change invalidates the reviewed dependency summary');
+    $review = weekly_payout_visibility_preview($sid);
+    w_eq($review['run']['status'],'in_process','the refreshed review shows the current batch status');
+    [$hidden,$message,$event] = weekly_payout_hide_statement($sid,1,weekly_payout_visibility_token($review));
+    $eventRow = q_row('SELECT * FROM weekly_payout_statement_hides WHERE id=?',[$event]);
+    $savedReview = json_decode($eventRow['dependency_json'],true);
+    $hiddenVersion = $event . ':1';
+    w_check($hidden && (int)$eventRow['hidden_by'] === 1 && (int)$eventRow['active_hide'] === 1
+        && (int)$savedReview['payouts']['pending'] === 1 && $savedReview['run']['status'] === 'in_process'
+        && weekly_payout_visibility_version($sid) === $hiddenVersion,
+        'hide records the actor, reviewed dependencies and active visibility version');
+    w_eq(w_visibility_financial_digest(),$inProcess,'hiding changes no statement, run, payout, reservation, wallet, ledger or evidence');
+    w_check(!weekly_payout_hide_statement($sid,1,weekly_payout_visibility_token($review))[0]
+        && (int)q_val('SELECT COUNT(*) FROM weekly_payout_statement_hides WHERE statement_id=?',[$sid]) === 1,
+        'a repeated hide cannot create a second active event');
+    [$again,$ts,$same] = generate_payout_report($sat);
+    $due = weekly_payout_run_due(); $auto = weekly_payout_auto_run_due();
+    w_check($again && $same['outcome'] === 'existing' && (int)$same['statement_id'] === (int)$sid
+        && !$due && !$auto && w_visibility_financial_digest() === $inProcess,
+        'automatic, manual catch-up and repeated generation do not recreate or reserve for a hidden week');
+    $mine = member_payout_statements(1);
+    w_check(count(array_filter($mine,function ($row) use ($sid) { return (int)$row['id'] === (int)$sid; })) === 1
+        && count(payout_statement_rows($sid)) === 1 && count(payout_statement_history_rows($generation)) === 1,
+        'member statement, current row and earlier regeneration history remain accessible while hidden');
+    [$stalePay,$staleMessage] = process_weekly_payout_report($sid,'paid',1,$generation,'0:0');
+    [$blockedRegen,$blockedMessage] = regenerate_weekly_payout_report($sid,1,$generation,$hiddenVersion);
+    w_check(!$stalePay && strpos($staleMessage,'visibility changed') !== false
+        && !$blockedRegen && strpos($blockedMessage,'hidden') !== false && w_visibility_financial_digest() === $inProcess,
+        'pre-hide payment forms are stale and even a current form cannot regenerate while hidden');
+    w_check(process_weekly_payout_report($sid,'paid',1,$generation,$hiddenVersion)[0]
+        && (float)q_val('SELECT wallet_balance FROM users WHERE id=1') === 0.0
+        && (int)q_val("SELECT COUNT(*) FROM wallet_transactions WHERE ref_type='payout' AND type='debit'") === 1,
+        'an explicitly reviewed hidden report can still be paid once; hiding itself did not pay it');
+    $paidState = w_visibility_financial_digest();
+    w_check(!weekly_payout_restore_statement($sid,2,$event)[0]
+        && !weekly_payout_restore_statement($sid,1,$event+1)[0],
+        'non-superadmin and stale restore attempts are rejected');
+    [$restored,$message] = weekly_payout_restore_statement($sid,1,$event);
+    $restoredVersion = $event . ':0';
+    w_check($restored && !weekly_payout_statement_hidden($sid) && weekly_payout_visibility_version($sid) === $restoredVersion
+        && w_visibility_financial_digest() === $paidState,
+        'restoring records the actor and changes only visibility');
+    [$staleAfterRestore,$message] = regenerate_weekly_payout_report($sid,1,$generation,'0:0');
+    [$staleHiddenPay,$payMessage] = process_weekly_payout_report($sid,'paid',1,$generation,$hiddenVersion);
+    w_check(!$staleAfterRestore && strpos($message,'visibility changed') !== false
+        && !$staleHiddenPay && strpos($payMessage,'visibility changed') !== false,
+        'forms from before hiding or before restoring cannot act after a visibility transition');
+    [$regen,$message,$after] = regenerate_weekly_payout_report($sid,1,$generation,$restoredVersion);
+    w_check($regen && $after['statement_id'] === $sid && $after['created'] === 0
+        && (int)q_val('SELECT COUNT(*) FROM payout_statements WHERE period_date=?',[$sat]) === 1
+        && (int)q_val("SELECT COUNT(*) FROM wallet_transactions WHERE ref_type='payout' AND type='debit'") === 1
+        && (int)q_val("SELECT COUNT(*) FROM wallet_transactions WHERE ref_type='refund'") === 0,
+        'after explicit restore, regeneration still updates the same statement without a duplicate debit or refund');
+    w_check(!weekly_payout_hide_statement($sid,1,$reviewToken)[0], 'a pre-hide dependency token stays stale after restore and regeneration');
+    $review2 = weekly_payout_visibility_preview($sid);
+    w_check((int)$review2['payouts']['paid'] === 1 && (int)$review2['payouts']['rejected'] === 1
+        && (int)$review2['archived_reservations']['paid'] === 1
+        && (int)$review2['archived_reservations']['released'] === 1,
+        'later dependency review retains paid and released historical reservations');
+    $beforeSecondHide = w_visibility_financial_digest();
+    [$hideAgain,$message,$event2] = weekly_payout_hide_statement($sid,1,weekly_payout_visibility_token($review2));
+    w_check($hideAgain && $event2 !== $event && !weekly_payout_restore_statement($sid,1,$event)[0]
+        && (int)weekly_payout_statement_hidden($sid)['id'] === $event2,
+        'an old restore form cannot undo a later hide');
+    w_check(weekly_payout_restore_statement($sid,1,$event2)[0]
+        && (int)q_val('SELECT COUNT(*) FROM weekly_payout_statement_hides WHERE statement_id=? AND active_hide IS NULL AND restored_by=1',[$sid]) === 2
+        && w_visibility_financial_digest() === $beforeSecondHide,
+        'multiple hide/restore cycles keep separate audit events without touching business records');
+
+    $legacySat = (new DateTimeImmutable($sat))->modify('-7 days')->format('Y-m-d');
+    q("INSERT INTO payout_statements (run_ts,period_date,total_gross,total_tds,total_admin,total_net,members_done,members_blocked,created_at)
+       VALUES (?,?,0,0,0,0,0,1,?)", [$old,$legacySat,$old]);
+    $legacy = (int)db()->lastInsertId();
+    q("INSERT INTO payout_statement_rows (statement_id,user_id,username,full_name,mobile,gross,payout_done,payout_id)
+       VALUES (?,1,'YSH100001','Broken link','9876543210',9,1,987654321)",[$legacy]);
+    $legacyReview = weekly_payout_visibility_preview($legacy);
+    w_check($legacyReview['run'] === null && (int)$legacyReview['rows']['inconsistent_links'] === 1
+        && (int)$legacyReview['payouts']['missing'] === 1,
+        'legacy dependency review identifies a missing linked payout even without a scheduler marker');
+    $legacyBusiness = w_visibility_financial_digest();
+    w_check(weekly_payout_hide_statement($legacy,1,weekly_payout_visibility_token($legacyReview))[0]
+        && w_visibility_financial_digest() === $legacyBusiness
+        && (int)q_val('SELECT COUNT(*) FROM weekly_payout_runs WHERE period_end=?',[$legacySat]) === 0,
+        'hiding a legacy statement with no run marker preserves its broken link and does not fabricate a run');
+    [$legacyOk,$ts,$legacyAgain] = generate_payout_report($legacySat);
+    w_check($legacyOk && $legacyAgain['outcome'] === 'legacy'
+        && (int)q_val('SELECT COUNT(*) FROM payout_statements WHERE period_date=?',[$legacySat]) === 1
+        && (int)q_val('SELECT COUNT(*) FROM weekly_payout_reservations WHERE statement_id=?',[$legacy]) === 0
+        && q_val('SELECT status FROM weekly_payout_runs WHERE period_end=?',[$legacySat]) === 'legacy',
+        'a later scheduler attempt marks the hidden legacy week covered without a new statement or reservation');
 }
 
 echo "OK: $scenario ($checks checks)\n";

@@ -1,5 +1,5 @@
 -- ===========================================================================
--- DATABASE CHANGES & DEPLOYMENT NOTES: 1.8.62 SAME-STATEMENT WEEKLY REGENERATION
+-- DATABASE CHANGES & DEPLOYMENT NOTES: 1.8.63 WEEKLY STATEMENT HIDING
 -- Includes the 1.8.51 weekly payout and 1.8.50 income-rule foundations.
 -- Single developer handoff for all database changes in this release.
 -- ===========================================================================
@@ -18,7 +18,7 @@
 --    writers. The baseline apply locks entire input ranges and can take a long
 --    time on a large network; allow for database timeouts and capacity.
 -- 3. Select the intended database explicitly, check table engines, and execute
---    the fifteen CREATE statements and the coordination-row INSERT below. They
+--    the sixteen CREATE statements and the coordination-row INSERT below. They
 --    are additive and idempotent; MySQL DDL autocommits. Existing tables with
 --    these names must be checked against the definitions below: IF NOT EXISTS
 --    will not repair an incompatible one.
@@ -33,12 +33,13 @@
 --    The generic /install/upgrade.php can create missing tables but also offers
 --    content/catalog changes; this SQL avoids those optional changes. After the
 --    SQL and code deployment, while all writers remain stopped, verify that
---    config.php/config.local.php selects the intended DB and APP_TIMEZONE, then run:
+--    config.php/config.local.php selects the intended DB and APP_TIMEZONE. If the
+--    weekly baseline has not already been captured, run:
 --       php cron/weekly_payout_baseline.php --capture
 --    This idempotently records saved Self BV and the current green threshold
 --    using the application clock. It changes no wallet or payout, and does NOT
 --    establish earlier Self BV qualification. The authenticated web upgrader
---    performs the same observation; do not use the fresh installer. Ensure the
+--    also performs this observation; do not use the fresh installer. Ensure the
 --    application clock is synchronized. If the command fails, investigate before
 --    resuming writers; do not fabricate or backdate observations.
 -- 5. On a pre-1.8.50 installation the setting income_rules_1850 must be ABSENT
@@ -73,14 +74,16 @@
 --    balances, income, points, payout eligibility and both ledgers before
 --    resuming writers. A stale preview or a DB error applies nothing.
 --
--- WEEKLY PAYOUT DEPLOYMENT (1.8.62; builds on 1.8.61 and 1.8.51)
+-- WEEKLY PAYOUT DEPLOYMENT (1.8.63; builds on 1.8.62, 1.8.61 and 1.8.51)
 -- - Stop cron and ALL old application/integration writers before deployment.
---   Even 1.8.61 code cannot distinguish the same-statement archived rows and
---   reservations and must not run concurrently with this release. Create all
---   weekly InnoDB tables below, including the four 1.8.61 evidence tables and
---   four 1.8.62 regeneration/archive tables, even on an already-reconciled DB.
---   The additive upgrade does not rewrite existing payouts or statements. Check
---   table definitions and transactional engines on staging first.
+--   Older code does not honor hidden statements; pre-1.8.62 code also cannot
+--   distinguish same-statement archived rows and reservations. Do not mix old
+--   and new writers. Create all weekly InnoDB tables below, including the four
+--   1.8.61 evidence tables, four 1.8.62 regeneration/archive tables, and the
+--   1.8.63 visibility ledger, even on an already-reconciled DB. A direct 1.8.62
+--   upgrade adds only the visibility table and needs no new baseline if already
+--   captured. The additive upgrade does not rewrite existing payouts or
+--   statements. Check definitions and transactional engines on staging first.
 -- - At each Saturday 23:59:59 in APP_TIMEZONE a member must have a dated Self
 --   BV observation proving either at least 3,000 BV or a green ID under the
 --   green threshold known for that cutoff. Manual activation is NOT proof.
@@ -141,6 +144,20 @@
 --   Regeneration also stops if any statement for that Saturday has a missing,
 --   mismatched or otherwise inconsistent payout link; accounting must reconcile
 --   those records before attempting to rebuild the report.
+-- - The statement list's Delete control first shows linked requests,
+--   reservations, qualification evidence and regeneration history. Confirming
+--   hides the entry only; it never deletes, settles or refunds any record.
+--   Pending requests/reservations stay active and processable; members retain
+--   their statement and receipts. A retained Saturday report or run marker
+--   suppresses automatic recreation/reservation for that week. A non-Saturday
+--   legacy cutoff is not mapped to a different Saturday; accounting must review
+--   its dates instead of assuming a separate week is closed. An explicit manual
+--   regeneration requires restoring first, then the normal transfer checks.
+--   Hidden Statements retains access and restore; hide/restore actors, times and
+--   reviewed dependencies are audited. Reviews coordinate with financial writers
+--   and can take longer for large histories. Visibility changes invalidate stale
+--   payment/regeneration forms. Authenticated panel GETs can independently
+--   generate other due weeks, including after a hide or restore redirect.
 -- - Legacy report/manual pending requests were ALREADY debited and must only
 --   be processed individually; never create reservations for or refund them
 --   twice. A legacy weekly hold may be marked paid only when its Saturday
@@ -150,7 +167,9 @@
 --   release a new unpaid report's remaining reservations, with actor, reason
 --   and timestamp recorded; this is not a refund or payment.
 -- - NEVER roll back application code while new weekly reservations are active:
---   older code would spend reserved funds or refund money never debited. Even
+--   older code would spend reserved funds or refund money never debited. Code
+--   before 1.8.63 also ignores hidden states and visibility form tokens, making
+--   hidden statements visible and allowing unintended actions. Even
 --   after reservations are settled/released, code older than 1.8.62 must not
 --   run on a database with in-place regeneration history: it cannot distinguish
 --   historical rows from current payment instructions. Stop all writers and
@@ -243,8 +262,8 @@
 --   YASH_TEST_DB=yash_test_weekly YASH_TEST_ALLOW_RESET=1 php tests/weekly_payouts_test.php lifecycle
 -- Repeat for scheduling, auto_visit, legacy, upgrade, reconciliation, rollback,
 -- multiweek, eligibility, kyc, storage, cutoff, plan_history, baseline,
--- regeneration, regeneration_legacy, regeneration_chain, regeneration_rollback
--- and cutoff_settlement.
+-- regeneration, regeneration_legacy, regeneration_chain, regeneration_rollback,
+-- cutoff_settlement and visibility.
 -- With Node.js and PHP CLI + PDO MySQL installed:
 --   YASH_TEST_DB=yash_test_weekly_race YASH_TEST_ALLOW_RESET=1 node tests/weekly_payouts_concurrency.mjs
 --   YASH_TEST_DB=yash_test_weekly_migration YASH_TEST_ALLOW_RESET=1 node tests/weekly_payouts_migration_test.mjs
@@ -440,6 +459,20 @@ CREATE TABLE IF NOT EXISTS weekly_payout_reservation_archive (
     INDEX idx_weekly_archive_regeneration (regeneration_id),
     INDEX idx_weekly_archive_user (user_id),
     INDEX idx_weekly_archive_statement (statement_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 1.8.63: reversible statement hiding; all financial records stay in place.
+CREATE TABLE IF NOT EXISTS weekly_payout_statement_hides (
+    id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    statement_id INT UNSIGNED NOT NULL,
+    active_hide TINYINT UNSIGNED NULL DEFAULT 1,
+    hidden_at DATETIME NOT NULL,
+    hidden_by INT UNSIGNED NOT NULL,
+    dependency_json LONGTEXT NOT NULL,
+    restored_at DATETIME NULL,
+    restored_by INT UNSIGNED NULL,
+    UNIQUE KEY uq_weekly_hide_active (statement_id, active_hide),
+    INDEX idx_weekly_hide_statement (statement_id, id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- Permanent mutex; this does NOT enable income rules or recalculate anything.

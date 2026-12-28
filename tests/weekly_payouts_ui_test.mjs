@@ -1,8 +1,8 @@
 /*
  * DESTRUCTIVE integration/UI rehearsal. Use a freshly seeded disposable
  * yash_test_* DB and a separate loopback test site pointing at that DB.
- * This drops eight evidence/history tables to rehearse the upgrader, then creates financial
- * fixtures and exercises payments. Never run against a real installation.
+ * This drops evidence, history and visibility tables to rehearse the upgrader,
+ * then creates financial fixtures and exercises payments. Never run against a real installation.
  *
  * YASH_TEST_DB=yash_test_weekly_ui YASH_TEST_ALLOW_WRITES=1 \
  *   YASH_TEST_BASE_URL=http://127.0.0.1:8765 node tests/weekly_payouts_ui_test.mjs
@@ -34,6 +34,14 @@ async function financialState() {
     await rows('SELECT * FROM wallet_transactions ORDER BY id'), await rows('SELECT * FROM payouts ORDER BY id'),
     await rows('SELECT * FROM payout_statements ORDER BY id'), await rows('SELECT * FROM payout_statement_rows ORDER BY id'),
     await rows('SELECT * FROM weekly_payout_runs ORDER BY period_end'), await rows('SELECT * FROM weekly_payout_reservations ORDER BY payout_id')];
+}
+async function visibilityFinancialState() {
+  return [await financialState(), await rows('SELECT * FROM weekly_payout_generations ORDER BY statement_id'),
+    await rows('SELECT * FROM weekly_payout_qualifications ORDER BY statement_id,user_id'),
+    await rows('SELECT * FROM weekly_payout_regenerations ORDER BY id'),
+    await rows('SELECT * FROM weekly_payout_regeneration_rows ORDER BY row_id'),
+    await rows('SELECT * FROM weekly_payout_regeneration_qualifications ORDER BY regeneration_id,user_id'),
+    await rows('SELECT * FROM weekly_payout_reservation_archive ORDER BY payout_id')];
 }
 async function newContext(options = {}) {
   const ctx = await browser.newContext({ serviceWorkers: 'block', ...options });
@@ -105,8 +113,11 @@ try {
     'site marker confirms that the loopback test site uses the selected disposable database');
   const guestGet = await guest.request.get(base + '/superadmin/payouts.php', { maxRedirects: 0 });
   const guestPost = await guest.request.post(base + '/superadmin/payouts.php', { form: { action: 'report_regenerate', id: '1', confirm_regenerate: '1' }, maxRedirects: 0 });
-  check(guestGet.status() === 302 && guestPost.status() === 302 && +(await value('SELECT COUNT(*) FROM payouts')) === 0,
-    'guest GET and forged regeneration POST are rejected without a payout');
+  const guestDeleteGet = await guest.request.get(base + '/superadmin/payout_delete.php?id=1', { maxRedirects: 0 });
+  const guestDeletePost = await guest.request.post(base + '/superadmin/payout_delete.php', { form: { action:'hide',id:'1',confirm_hide:'1' }, maxRedirects:0 });
+  check(guestGet.status() === 302 && guestPost.status() === 302 && guestDeleteGet.status() === 302 && guestDeletePost.status() === 302
+      && +(await value('SELECT COUNT(*) FROM payouts')) === 0 && +(await value('SELECT COUNT(*) FROM weekly_payout_statement_hides')) === 0,
+    'guest GET and forged regeneration or hide POST are rejected without a payout or hide event');
 
   // Rehearse a populated previous release, including an already-debited
   // legacy weekly hold, before entering any panel GET.
@@ -128,7 +139,7 @@ try {
   // A missing legacy timestamp must become a prospective observation only.
   await db.query('UPDATE plan_settings SET updated_at=NULL WHERE id=1');
   const beforeUpgrade = await financialState();
-  for (const table of ['weekly_payout_reservation_archive','weekly_payout_regeneration_qualifications','weekly_payout_regeneration_rows','weekly_payout_regenerations',
+  for (const table of ['weekly_payout_statement_hides','weekly_payout_reservation_archive','weekly_payout_regeneration_qualifications','weekly_payout_regeneration_rows','weekly_payout_regenerations',
     'weekly_payout_qualifications','weekly_payout_generations','weekly_payout_plan_history','weekly_payout_bv_baselines']) {
     await db.query('DROP TABLE `' + table + '`');
   }
@@ -138,8 +149,8 @@ try {
   check((await sp.locator('body').innerText()).includes('older database schema'), 'upgrade page detects the missing evidence and revision storage');
   await clickAndNavigate(sp, 'Run Upgrade');
   check((await sp.locator('body').innerText()).includes('Upgrade complete!'), 'upgrade creates the missing evidence/history tables and captures a prospective baseline');
-  const tableCount = await value("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND ENGINE='InnoDB' AND TABLE_NAME IN ('weekly_payout_bv_baselines','weekly_payout_plan_history','weekly_payout_generations','weekly_payout_qualifications','weekly_payout_regenerations','weekly_payout_regeneration_rows','weekly_payout_regeneration_qualifications','weekly_payout_reservation_archive')");
-  check(+tableCount === 8 && equal(await financialState(), beforeUpgrade), 'migration preserves existing users, statements, payouts and ledgers');
+  const tableCount = await value("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND ENGINE='InnoDB' AND TABLE_NAME IN ('weekly_payout_bv_baselines','weekly_payout_plan_history','weekly_payout_generations','weekly_payout_qualifications','weekly_payout_regenerations','weekly_payout_regeneration_rows','weekly_payout_regeneration_qualifications','weekly_payout_reservation_archive','weekly_payout_statement_hides')");
+  check(+tableCount === 9 && equal(await financialState(), beforeUpgrade), 'migration creates the visibility ledger and preserves existing users, statements, payouts and ledgers');
   const baseline = await one('SELECT * FROM weekly_payout_bv_baselines WHERE user_id=1');
   check(baseline && +baseline.self_bv === 0 && baseline.observed_at > sat + ' 23:59:59', 'upgrade baseline is timestamped now, not backdated to the earlier cutoff');
   const planBaseline = await one('SELECT * FROM weekly_payout_plan_history');
@@ -164,8 +175,11 @@ try {
   for (const [ctx,role] of [[adminCtx,'CMS admin'],[memberCtx,'member']]) {
     const get = await ctx.request.get(base + '/superadmin/payouts.php', { maxRedirects: 0 });
     const post = await ctx.request.post(base + '/superadmin/payouts.php', { form: { action:'report_regenerate', id:'1', confirm_regenerate:'1' }, maxRedirects: 0 });
-    check(get.status() === 302 && post.status() === 302 && +(await value('SELECT COUNT(*) FROM payouts')) === 1,
-      role + ' cannot access or regenerate a superadmin statement');
+    const review = await ctx.request.get(base + '/superadmin/payout_delete.php?id=1', { maxRedirects:0 });
+    const hide = await ctx.request.post(base + '/superadmin/payout_delete.php', { form: { action:'hide',id:'1',confirm_hide:'1' }, maxRedirects:0 });
+    check(get.status() === 302 && post.status() === 302 && review.status() === 302 && hide.status() === 302
+        && +(await value('SELECT COUNT(*) FROM payouts')) === 1 && +(await value('SELECT COUNT(*) FROM weekly_payout_statement_hides')) === 0,
+      role + ' cannot review, hide or regenerate a superadmin statement');
   }
   await sp.goto(base + '/superadmin/payouts.php');
   const heldToken = await sp.locator('input[name=_token]').first().inputValue();
@@ -191,18 +205,25 @@ try {
   const form = sp.locator('form').filter({ has: sp.locator('input[value=report_regenerate]') });
   const token = await form.locator('input[name=_token]').inputValue();
   const firstGeneration = await form.locator('input[name=generation]').inputValue();
-  check(firstGeneration === '0', 'the initial generation token is present on the regeneration form');
-  const badCsrf = await superCtx.request.post(base + '/superadmin/payouts.php', { form: { action:'report_regenerate', id:String(original), generation:firstGeneration, confirm_regenerate:'1', _token:'invalid' }, maxRedirects: 0 });
+  const firstVisibility = await form.locator('input[name=visibility]').inputValue();
+  check(firstGeneration === '0' && firstVisibility === '0:0', 'initial generation and visibility tokens are present on the regeneration form');
+  const badCsrf = await superCtx.request.post(base + '/superadmin/payouts.php', { form: { action:'report_regenerate', id:String(original), generation:firstGeneration, visibility:firstVisibility, confirm_regenerate:'1', _token:'invalid' }, maxRedirects: 0 });
   check([403,419].includes(badCsrf.status()) && +(await value('SELECT COUNT(*) FROM payout_statements WHERE period_date=?',[sat])) === 1,
     'invalid CSRF cannot regenerate or release a reservation');
-  const noConfirm = await superCtx.request.post(base + '/superadmin/payouts.php', { form: { action:'report_regenerate', id:String(original), generation:firstGeneration, _token:token }, maxRedirects: 0 });
+  const noConfirm = await superCtx.request.post(base + '/superadmin/payouts.php', { form: { action:'report_regenerate', id:String(original), generation:firstGeneration, visibility:firstVisibility, _token:token }, maxRedirects: 0 });
   check(noConfirm.status() === 302 && +(await value('SELECT COUNT(*) FROM weekly_payout_regenerations WHERE statement_id=?',[original])) === 0,
     'a valid-CSRF request still needs explicit regeneration acknowledgement');
   for (const generation of [undefined,'nonsense']) {
     const invalid = await superCtx.request.post(base + '/superadmin/payouts.php', { form: { action:'report_regenerate', id:String(original),
-      ...(generation === undefined ? {} : {generation}), confirm_regenerate:'1', _token:token }, maxRedirects:0 });
+      ...(generation === undefined ? {} : {generation}), visibility:firstVisibility, confirm_regenerate:'1', _token:token }, maxRedirects:0 });
     check(invalid.status() === 302 && +(await value('SELECT COUNT(*) FROM weekly_payout_regenerations WHERE statement_id=?',[original])) === 0,
       'missing or malformed generation token cannot refresh a statement');
+  }
+  for (const visibility of [undefined,'bad','1:2']) {
+    const invalid = await superCtx.request.post(base + '/superadmin/payouts.php', { form: { action:'report_regenerate', id:String(original),
+      generation:firstGeneration, ...(visibility === undefined ? {} : {visibility}), confirm_regenerate:'1', _token:token }, maxRedirects:0 });
+    check(invalid.status() === 302 && +(await value('SELECT COUNT(*) FROM weekly_payout_regenerations WHERE statement_id=?',[original])) === 0,
+      'missing or malformed visibility version cannot refresh a statement');
   }
   await sp.reload();
   const beforeConfirm = confirmationDialogs;
@@ -221,23 +242,130 @@ try {
     'old reservation is audited and replaced without a debit or refund');
   for (const action of ['report_in_process','report_paid','report_release','report_regenerate']) {
     const control = sp.locator('form').filter({has:sp.locator(`input[name=action][value=${action}]`)});
-    check(await control.count() === 1 && +(await control.locator('input[name=generation]').inputValue()) === firstHistory,
-      action + ' form carries the refreshed generation token');
+    check(await control.count() === 1 && +(await control.locator('input[name=generation]').inputValue()) === firstHistory
+        && await control.locator('input[name=visibility]').inputValue() === firstVisibility,
+      action + ' form carries the refreshed generation and visibility tokens');
     const staleAction = await superCtx.request.post(base + '/superadmin/payouts.php', { form: { action, id:String(original),
-      generation:firstGeneration, confirm_release:'1', confirm_regenerate:'1', _token:token }, maxRedirects:0 });
+      generation:firstGeneration, visibility:firstVisibility, confirm_release:'1', confirm_regenerate:'1', _token:token }, maxRedirects:0 });
     check(staleAction.status() === 302 && +(await value('SELECT COUNT(*) FROM weekly_payout_regenerations WHERE statement_id=?',[original])) === 1
         && await value('SELECT status FROM weekly_payout_runs WHERE statement_id=?',[original]) === 'unpaid'
         && +(await value("SELECT COUNT(*) FROM weekly_payout_reservations WHERE statement_id=? AND status='reserved'",[original])) === 1,
       action + ' rejects an otherwise valid stale submission');
   }
+  // Deletion is a reversible hide after a dependency review, not a financial operation.
+  await sp.goto(base + '/superadmin/payouts.php');
+  const deleteLink = sp.locator(`#weeklyStatements a[href="payout_delete.php?id=${original}"]`);
+  check(await deleteLink.count() === 1, 'the main weekly statement list offers Delete');
+  await Promise.all([sp.waitForNavigation({waitUntil:'domcontentloaded'}), deleteLink.click()]);
+  const reviewText = await sp.locator('#statementDeleteReview').innerText();
+  check(reviewText.includes('only hides') && reviewText.includes('1 current') && reviewText.includes('1 historical')
+      && reviewText.includes('1 pending') && reviewText.includes('1 reserved') && reviewText.includes('1 released')
+      && reviewText.includes('1,000') && reviewText.includes('Members can still see'),
+    'delete review displays current and historical dependencies, outstanding funds and clear retention warnings');
+  for (const width of [390,320]) {
+    await sp.setViewportSize({width,height:844});
+    check(await sp.getByRole('button',{name:'Hide Statement',exact:true}).isVisible()
+        && await sp.locator('input[name=confirm_hide]').isVisible()
+        && await sp.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+      width + 'px dependency review and hide control fit the phone viewport');
+  }
+  await sp.setViewportSize({width:1280,height:720});
+  const reviewCsrf = await sp.locator('#statementDeleteReview input[name=_token]').inputValue();
+  const reviewedToken = await sp.locator('#statementDeleteReview input[name=dependency_token]').inputValue();
+  const beforeRefusedHide = await visibilityFinancialState();
+  const badHideCsrf = await superCtx.request.post(base + '/superadmin/payout_delete.php', { form: {
+    action:'hide', id:String(original), confirm_hide:'1', dependency_token:reviewedToken, _token:'invalid' }, maxRedirects:0 });
+  const noHideConfirm = await superCtx.request.post(base + '/superadmin/payout_delete.php', { form: {
+    action:'hide', id:String(original), dependency_token:reviewedToken, _token:reviewCsrf }, maxRedirects:0 });
+  check([403,419].includes(badHideCsrf.status()) && noHideConfirm.status() === 302
+      && +(await value('SELECT COUNT(*) FROM weekly_payout_statement_hides WHERE statement_id=?',[original])) === 0
+      && equal(await visibilityFinancialState(),beforeRefusedHide),
+    'hide requires valid CSRF and explicit dependency acknowledgement without changing financial data');
+  const liveRow = await one(`SELECT s.id,s.payout_id FROM payout_statement_rows s
+    LEFT JOIN weekly_payout_regeneration_rows h ON h.row_id=s.id
+    WHERE s.statement_id=? AND s.payout_done=1 AND h.row_id IS NULL`,[original]);
+  await db.query('UPDATE payout_statement_rows SET payout_id=NULL WHERE id=?',[liveRow.id]); // simulate an out-of-band broken dependency
+  const staleHide = await superCtx.request.post(base + '/superadmin/payout_delete.php', { form: {
+    action:'hide', id:String(original), confirm_hide:'1', dependency_token:reviewedToken, _token:reviewCsrf }, maxRedirects:0 });
+  await sp.goto(base + '/superadmin/payout_delete.php?id=' + original);
+  check(staleHide.status() === 302 && +(await value('SELECT COUNT(*) FROM weekly_payout_statement_hides WHERE statement_id=?',[original])) === 0
+      && (await sp.locator('#statementDeleteReview').innerText()).includes('inconsistent payout links'),
+    'changed dependencies reject a stale hide and the refreshed review warns about broken links');
+  await db.query('UPDATE payout_statement_rows SET payout_id=? WHERE id=?',[liveRow.payout_id,liveRow.id]);
+  await sp.goto(base + '/superadmin/payout_delete.php?id=' + original);
+  const approvedHideToken = await sp.locator('input[name=dependency_token]').inputValue();
+  const beforeHide = await visibilityFinancialState();
+  await sp.locator('input[name=confirm_hide]').check();
+  await clickAndNavigate(sp, 'Hide Statement');
+  const event = await one('SELECT * FROM weekly_payout_statement_hides WHERE statement_id=? AND active_hide=1',[original]);
+  check(event && +event.hidden_by === 1 && +JSON.parse(event.dependency_json).reservations.reserved === 1
+      && new URL(sp.url()).searchParams.get('hidden') === '1'
+      && await sp.locator(`#weeklyStatements a[href="payouts.php?statement=${original}"]`).count() === 1
+      && equal(await visibilityFinancialState(),beforeHide),
+    'confirmed hide records reviewed dependencies and moves the entry to Hidden Statements without changing its business records');
+  const badRestoreCsrf = await superCtx.request.post(base + '/superadmin/payout_delete.php', { form: {
+    action:'restore',id:String(original),hide_id:String(event.id),_token:'invalid' },maxRedirects:0 });
+  check([403,419].includes(badRestoreCsrf.status())
+      && +(await value('SELECT COUNT(*) FROM weekly_payout_statement_hides WHERE id=? AND active_hide=1',[event.id])) === 1,
+    'restore also requires CSRF and cannot change visibility on a forged request');
+  await sp.goto(base + '/superadmin/payouts.php');
+  check(await sp.locator(`#weeklyStatements a[href="payouts.php?statement=${original}"]`).count() === 0
+      && await sp.locator('#weeklyStatements a[href="payouts.php?hidden=1"]').count() === 1,
+    'a hidden statement disappears only from the main weekly statement list');
+  await mp.goto(base + '/user/payout-balance.php');
+  const memberHiddenList = await mp.locator(`#weekly-statements a[href="receipt.php?statement=${original}"]`).count();
+  await mp.goto(base + '/user/receipt.php?statement=' + original);
+  check(memberHiddenList === 1 && (await mp.locator('#receipt').innerText()).includes('Earlier payouts on this same statement'),
+    'the member can still see the hidden statement and retained regeneration history');
+  await sp.goto(base + '/superadmin/payouts.php?statement=' + original);
+  const hiddenVersion = await sp.locator('input[name=visibility]').first().inputValue();
+  check(hiddenVersion === String(event.id) + ':1' && (await sp.locator('body').innerText()).includes('hidden from the main list')
+      && await sp.getByRole('button',{name:'Regenerate Statement',exact:true}).count() === 0,
+    'hidden detail remains accessible, warns about active reservations and requires restore before regeneration');
+  const preHidePaid = await superCtx.request.post(base + '/superadmin/payouts.php', { form: {
+    action:'report_paid',id:String(original),generation:String(firstHistory),visibility:firstVisibility,_token:token },maxRedirects:0 });
+  const hiddenRegen = await superCtx.request.post(base + '/superadmin/payouts.php', { form: {
+    action:'report_regenerate',id:String(original),generation:String(firstHistory),visibility:hiddenVersion,confirm_regenerate:'1',_token:token },maxRedirects:0 });
+  check(preHidePaid.status() === 302 && hiddenRegen.status() === 302
+      && equal(await visibilityFinancialState(),beforeHide),
+    'a pre-hide Paid form and a forged hidden regeneration cannot settle or replace reservations');
+  await clickAndNavigate(sp, '📅 Run Due Reports');
+  check(equal(await visibilityFinancialState(),beforeHide)
+      && +(await value('SELECT COUNT(*) FROM payout_statements WHERE period_date=?',[sat])) === 1,
+    'automatic page visits and manual catch-up do not recreate the hidden week or reserve new funds');
+  await sp.goto(base + '/superadmin/payouts.php?hidden=1');
+  await clickAndNavigate(sp, 'Restore');
+  const restoredVersion = String(event.id) + ':0';
+  check(new URL(sp.url()).searchParams.get('statement') === String(original)
+      && await sp.locator('input[name=visibility]').first().inputValue() === restoredVersion
+      && (await sp.locator('body').innerText()).includes('Statement visibility history (1)')
+      && await sp.getByRole('button',{name:'Regenerate Statement',exact:true}).count() === 1
+      && equal(await visibilityFinancialState(),beforeHide),
+    'restore returns the same statement to the list and retains an actor/timestamp audit without financial changes');
+  await sp.locator('summary').filter({hasText:'Statement visibility history'}).click();
+  const reviewedAudit = sp.getByText('Reviewed dependencies at hide',{exact:true});
+  await reviewedAudit.click();
+  const auditText = await reviewedAudit.locator('..').innerText();
+  check(auditText.includes('Historical review, not a current payment instruction')
+      && auditText.includes('1 pending') && auditText.includes('1 reserved') && auditText.includes('1 released')
+      && auditText.includes('1,000') && auditText.includes('Qualification evidence'),
+    'visibility history exposes the retained dependency review as historical information');
+  const oldHiddenAction = await superCtx.request.post(base + '/superadmin/payouts.php', { form: {
+    action:'report_in_process',id:String(original),generation:String(firstHistory),visibility:hiddenVersion,_token:token },maxRedirects:0 });
+  const oldHideAction = await superCtx.request.post(base + '/superadmin/payout_delete.php', { form: {
+    action:'hide',id:String(original),confirm_hide:'1',dependency_token:approvedHideToken,_token:token },maxRedirects:0 });
+  check(oldHiddenAction.status() === 302 && oldHideAction.status() === 302
+      && +(await value('SELECT COUNT(*) FROM weekly_payout_statement_hides WHERE statement_id=? AND active_hide=1',[original])) === 0
+      && equal(await visibilityFinancialState(),beforeHide),
+    'pre-restore status forms and pre-hide dependency reviews remain stale after restore');
   await sp.reload();
   await clickAndNavigate(sp, 'Mark In Process');
   check(await sp.getByRole('button', { name:'Regenerate Statement', exact:true }).count() === 0
       && (await sp.locator('body').innerText()).includes('first verify external transfers'), 'In Process UI blocks regeneration until external payments are checked');
   const inProcessToken = await sp.locator('input[name=_token]').first().inputValue();
-  await superCtx.request.post(base + '/superadmin/payouts.php', { form: { action:'report_regenerate', id:String(second), generation:String(firstHistory), confirm_regenerate:'1', _token:inProcessToken }, maxRedirects: 0 });
+  await superCtx.request.post(base + '/superadmin/payouts.php', { form: { action:'report_regenerate', id:String(second), generation:String(firstHistory), visibility:restoredVersion, confirm_regenerate:'1', _token:inProcessToken }, maxRedirects: 0 });
   check(+(await value('SELECT COUNT(*) FROM weekly_payout_regenerations WHERE statement_id=?',[original])) === 1, 'forged in-process regeneration is blocked by the server');
-  const unconfirmedRelease = await superCtx.request.post(base + '/superadmin/payouts.php', { form: { action:'report_release', id:String(second), generation:String(firstHistory), _token:inProcessToken }, maxRedirects: 0 });
+  const unconfirmedRelease = await superCtx.request.post(base + '/superadmin/payouts.php', { form: { action:'report_release', id:String(second), generation:String(firstHistory), visibility:restoredVersion, _token:inProcessToken }, maxRedirects: 0 });
   check(unconfirmedRelease.status() === 302 && +(await value("SELECT COUNT(*) FROM weekly_payout_reservations WHERE statement_id=? AND status='reserved'",[second])) === 1
       && await value('SELECT status FROM weekly_payout_runs WHERE statement_id=?',[second]) === 'in_process',
     'a release without explicit external-transfer acknowledgement leaves an In Process reservation intact');
@@ -300,7 +428,7 @@ try {
   check(+(await value('SELECT total_withdrawn FROM users WHERE id=1')) === 1700
       && +(await value("SELECT COUNT(*) FROM wallet_transactions WHERE user_id=1 AND ref_type='payout' AND type='debit'")) === 2,
     'paying the updated statement records only the additional 700 once');
-  const stale = await superCtx.request.post(base + '/superadmin/payouts.php', { form: { action:'report_regenerate', id:String(original), generation:String(firstHistory), confirm_regenerate:'1', _token:token }, maxRedirects: 0 });
+  const stale = await superCtx.request.post(base + '/superadmin/payouts.php', { form: { action:'report_regenerate', id:String(original), generation:String(firstHistory), visibility:restoredVersion, confirm_regenerate:'1', _token:token }, maxRedirects: 0 });
   check(stale.status() === 302 && +(await value('SELECT COUNT(*) FROM payout_statements WHERE period_date=?',[sat])) === 1
       && +(await value('SELECT COUNT(*) FROM weekly_payout_regenerations WHERE statement_id=?',[original])) === 2,
     'a stale duplicate submission cannot change the statement or add another entry');
@@ -382,7 +510,23 @@ try {
   check(foreign.status() === 302 && !(await foreign.text()).includes('Root Holder'), 'an excluded member cannot access another member’s receipt');
   const noJsCtx = await newContext({ javaScriptEnabled:false, viewport:{width:390,height:844} });
   const noJsLogin = await postLoginWithoutFollowing(noJsCtx);
-  const noJs = await noJsCtx.newPage(); await noJs.goto(base + '/superadmin/payouts.php?statement=' + third);
+  const noJs = await noJsCtx.newPage();
+  await noJs.goto(base + '/superadmin/payout_delete.php?id=' + ambiguous.insertId);
+  const beforeNoJsHide = await visibilityFinancialState();
+  check(noJsLogin.status() === 302 && await noJs.locator('input[name=confirm_hide]').count() === 1
+      && await noJs.getByRole('button',{name:'Hide Statement',exact:true}).count() === 1
+      && (await noJs.locator('#statementDeleteReview').innerText()).includes('not a completed Saturday'),
+    'no-JavaScript review warns about an ambiguous legacy cutoff and offers the hide acknowledgement');
+  await noJs.locator('input[name=confirm_hide]').check();
+  await clickAndNavigate(noJs, 'Hide Statement');
+  check(+(await value('SELECT COUNT(*) FROM weekly_payout_statement_hides WHERE statement_id=? AND active_hide=1',[ambiguous.insertId])) === 1
+      && equal(await visibilityFinancialState(),beforeNoJsHide),
+    'confirmed no-JavaScript hide leaves the legacy statement and financial records intact');
+  await clickAndNavigate(noJs, 'Restore');
+  check(+(await value('SELECT COUNT(*) FROM weekly_payout_statement_hides WHERE statement_id=? AND active_hide IS NULL',[ambiguous.insertId])) === 1
+      && equal(await visibilityFinancialState(),beforeNoJsHide),
+    'a hidden legacy statement can be restored without JavaScript or financial changes');
+  await noJs.goto(base + '/superadmin/payouts.php?statement=' + third);
   check(noJsLogin.status() === 302 && await noJs.locator('input[name=confirm_regenerate]').count() === 1
       && await noJs.getByRole('button',{name:'Regenerate Statement',exact:true}).count() === 1,
     'regeneration acknowledgement and submit control are available without JavaScript');

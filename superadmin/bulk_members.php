@@ -82,7 +82,7 @@ if (is_post()) {
                           'income_recalc_runs', 'income_recalc_entries', 'weekly_payout_runs', 'weekly_payout_reservations',
                           'weekly_payout_generations', 'weekly_payout_qualifications', 'weekly_payout_regenerations',
                           'weekly_payout_regeneration_rows', 'weekly_payout_regeneration_qualifications',
-                          'weekly_payout_reservation_archive'] as $table) {
+                          'weekly_payout_reservation_archive', 'weekly_payout_statement_hides'] as $table) {
                     if ((int)q_val("SELECT COUNT(*) FROM $table") > 0) {
                         throw new RuntimeException('Wipe is blocked because business or reconciliation history exists. No data was deleted.');
                     }

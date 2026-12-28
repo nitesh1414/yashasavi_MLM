@@ -8,8 +8,10 @@ if (is_post()) {
     $action = post_str('action');
     $id = (int)post_str('id');
     $generation = post_str('generation');
+    $visibility = post_str('visibility');
     if (in_array($action, ['report_regenerate', 'report_in_process', 'report_paid', 'report_release'], true)
-        && !preg_match('/^(0|[1-9][0-9]{0,9})$/D', $generation)) {
+        && (!preg_match('/^(0|[1-9][0-9]{0,9})$/D', $generation)
+            || !preg_match('/^(0|[1-9][0-9]{0,9}):[01]$/D', $visibility))) {
         flash('warning', 'Refresh and review the current statement before processing it.');
         redirect('payouts.php?statement=' . $id);
     }
@@ -23,7 +25,7 @@ if (is_post()) {
                 flash('warning', 'Confirm that you reviewed the existing report and any external transfers before regenerating.');
                 redirect('payouts.php?statement=' . $id);
             }
-            [$ok, $msg, $stats] = regenerate_weekly_payout_report($id, $a['id'], (int)$generation);
+            [$ok, $msg, $stats] = regenerate_weekly_payout_report($id, $a['id'], (int)$generation, $visibility);
             $ok ? flash('success', $msg) : flash('warning', $msg);
             redirect('payouts.php?statement=' . ($ok ? (int)$stats['statement_id'] : $id));
         }
@@ -33,7 +35,7 @@ if (is_post()) {
                 redirect('payouts.php?statement=' . $id);
             }
             $reportAction = substr($action, 7);
-            [$ok, $msg] = process_weekly_payout_report($id, $reportAction, $a['id'], (int)$generation);
+            [$ok, $msg] = process_weekly_payout_report($id, $reportAction, $a['id'], (int)$generation, $visibility);
             $ok ? flash('success', $msg) : flash('warning', $msg);
             redirect('payouts.php?statement=' . $id);
         }
@@ -94,17 +96,24 @@ if ($statement && get_str('download') !== '') {
          'Self BV at cutoff', 'BV observed at', 'BV evidence', 'Green threshold at cutoff', 'Threshold evidence', 'Qualification',
          'Gross Amount', 'TDS', 'Admin Charge', 'Net at generation', 'Current payout status', 'Reason'], payout_csv_rows($out));
 }
-$recentStatements = q_all("SELECT s.*, w.status AS report_status,
+$showHidden = get_str('hidden') === '1';
+$recentStatements = q_all("SELECT s.*, w.status AS report_status, h.id AS hide_id,h.hidden_at,h.hidden_by,
                                   COALESCE(successor.statement_id,CASE WHEN period_run.status<>'legacy' AND period_run.statement_id<>s.id THEN period_run.statement_id END) AS superseded_by
                            FROM payout_statements s
                            LEFT JOIN weekly_payout_runs w ON w.statement_id=s.id
                            LEFT JOIN weekly_payout_runs period_run ON period_run.period_end=s.period_date
                            LEFT JOIN weekly_payout_generations successor ON successor.source_statement_id=s.id
+                           LEFT JOIN weekly_payout_statement_hides h ON h.statement_id=s.id AND h.active_hide=1
+                           WHERE h.id IS " . ($showHidden ? 'NOT NULL' : 'NULL') . "
                            ORDER BY s.period_date DESC, s.id DESC");
 $periodRun = $statement ? q_row("SELECT * FROM weekly_payout_runs WHERE period_end=?", [$statement['period_date']]) : null;
+$hiddenStatement = $statement ? weekly_payout_statement_hidden($statement['id']) : null;
+$visibilityVersion = $statement ? weekly_payout_visibility_version($statement['id']) : '0:0';
+$visibilityHistory = $statement ? q_all("SELECT id,hidden_at,hidden_by,restored_at,restored_by,dependency_json
+                                        FROM weekly_payout_statement_hides WHERE statement_id=? ORDER BY id DESC", [(int)$statement['id']]) : [];
 $regenerationHistory = $statement ? q_all("SELECT id,regenerated_at,regenerated_by,previous_status,released_count
                                             FROM weekly_payout_regenerations WHERE statement_id=? ORDER BY id DESC", [(int)$statement['id']]) : [];
-$canRegenerate = $statement && !$statement['superseded_by'] && weekly_valid_period($statement['period_date'])
+$canRegenerate = $statement && !$hiddenStatement && !$statement['superseded_by'] && weekly_valid_period($statement['period_date'])
     && (!$periodRun || $periodRun['status'] === 'legacy' || (int)$periodRun['statement_id'] === (int)$statement['id'])
     && (!$periodRun || $periodRun['status'] !== 'in_process');
 if (get_str('download') !== '' && $runTs !== '') {
@@ -213,6 +222,16 @@ require __DIR__ . '/../includes/dash_header.php';
         <?php [$reportLabel, $reportStyle] = $statement['superseded_by'] ? ['Superseded', 'secondary'] : weekly_report_status($statement['report_status']); ?>
         <?= badge($reportLabel, $reportStyle) ?>
     </div>
+    <?php if ($hiddenStatement): ?>
+        <div class="alert alert-warning">This statement is hidden from the main list. Its payouts and reservations remain active, and members can still see their records. Restore it before regenerating this week.</div>
+        <form method="post" action="payout_delete.php" class="inline-form">
+            <?= csrf_field() ?><input type="hidden" name="action" value="restore"><input type="hidden" name="id" value="<?= (int)$statement['id'] ?>"><input type="hidden" name="hide_id" value="<?= (int)$hiddenStatement['id'] ?>">
+            <button type="submit" class="btn btn-outline btn-sm">Restore Statement</button>
+        </form>
+    <?php else: ?>
+        <p><a class="btn btn-danger btn-sm" href="payout_delete.php?id=<?= (int)$statement['id'] ?>">Delete Statement</a>
+            <small>Reviews dependencies and hides the statement; financial records remain intact.</small></p>
+    <?php endif; ?>
     <?php if ($statement['superseded_by']): ?>
         <p class="form-hint">This original snapshot is retained for audit and cannot be processed again. It was superseded by
             <a href="payouts.php?statement=<?= (int)$statement['superseded_by'] ?>">statement #<?= (int)$statement['superseded_by'] ?></a><?php if ($statement['superseded_at']): ?>
@@ -227,17 +246,17 @@ require __DIR__ . '/../includes/dash_header.php';
     <div class="table-actions">
         <?php if ($statement['report_status'] === 'unpaid'): ?>
         <form method="post" class="inline-form" data-confirm="Mark the report In process? Reserved funds remain in member wallets.">
-            <?= csrf_field() ?><input type="hidden" name="action" value="report_in_process"><input type="hidden" name="id" value="<?= (int)$statement['id'] ?>"><input type="hidden" name="generation" value="<?= (int)$statement['regeneration_token'] ?>">
+            <?= csrf_field() ?><input type="hidden" name="action" value="report_in_process"><input type="hidden" name="id" value="<?= (int)$statement['id'] ?>"><input type="hidden" name="generation" value="<?= (int)$statement['regeneration_token'] ?>"><input type="hidden" name="visibility" value="<?= e($visibilityVersion) ?>">
             <button class="btn btn-outline btn-sm" type="submit">Mark In Process</button>
         </form>
         <?php endif; ?>
         <form method="post" class="inline-form" data-confirm="<?= $statementCounts['reserved'] ? 'Confirm payment has been arranged separately? This records Paid and debits all still-eligible reservations once. No bank transfer is sent.' : 'Finalize this report as Paid with no reserved payouts? Ineligible members remain unpaid; no bank transfer is sent.' ?>">
-            <?= csrf_field() ?><input type="hidden" name="action" value="report_paid"><input type="hidden" name="id" value="<?= (int)$statement['id'] ?>"><input type="hidden" name="generation" value="<?= (int)$statement['regeneration_token'] ?>">
+            <?= csrf_field() ?><input type="hidden" name="action" value="report_paid"><input type="hidden" name="id" value="<?= (int)$statement['id'] ?>"><input type="hidden" name="generation" value="<?= (int)$statement['regeneration_token'] ?>"><input type="hidden" name="visibility" value="<?= e($visibilityVersion) ?>">
             <button class="btn btn-primary btn-sm" type="submit">Mark Report Paid</button>
         </form>
         <?php if ($statementCounts['reserved'] > 0): ?>
         <form method="post" class="inline-form">
-            <?= csrf_field() ?><input type="hidden" name="action" value="report_release"><input type="hidden" name="id" value="<?= (int)$statement['id'] ?>"><input type="hidden" name="generation" value="<?= (int)$statement['regeneration_token'] ?>">
+            <?= csrf_field() ?><input type="hidden" name="action" value="report_release"><input type="hidden" name="id" value="<?= (int)$statement['id'] ?>"><input type="hidden" name="generation" value="<?= (int)$statement['regeneration_token'] ?>"><input type="hidden" name="visibility" value="<?= e($visibilityVersion) ?>">
             <label style="display:block;margin:8px 0"><input type="checkbox" name="confirm_release" value="1" required>
                 I verified that no external transfer was made for these reservations.</label>
             <button class="btn btn-danger btn-sm" type="submit" data-confirm="Release ALL remaining reservations without paying? Members remain unpaid, and their funds become available. Confirm that no external transfer was made first.">Release Reservations (Unpaid)</button>
@@ -277,9 +296,36 @@ require __DIR__ . '/../includes/dash_header.php';
             </ul>
         </details>
     <?php endif; ?>
+    <?php if ($visibilityHistory): ?>
+        <details style="margin:10px 0">
+            <summary>Statement visibility history (<?= count($visibilityHistory) ?>)</summary>
+            <ul>
+                <?php foreach ($visibilityHistory as $event): $reviewed = json_decode((string)$event['dependency_json'], true); ?>
+                <li>Hidden <?= e(dmy($event['hidden_at'], true)) ?> by superadmin #<?= (int)$event['hidden_by'] ?>
+                    <?php if (is_array($reviewed)): ?>— reviewed <?= (int)($reviewed['payouts']['pending'] ?? 0) ?> pending request(s), <?= (int)($reviewed['payouts']['paid'] ?? 0) ?> paid request(s), and <?= (int)($reviewed['reservations']['reserved'] ?? 0) ?> active reservation(s)<?php endif; ?>.
+                    <?php if ($event['restored_at']): ?>Restored <?= e(dmy($event['restored_at'], true)) ?> by superadmin #<?= (int)$event['restored_by'] ?>.<?php else: ?>Currently hidden.<?php endif; ?>
+                    <?php if (is_array($reviewed)): ?>
+                    <details>
+                        <summary>Reviewed dependencies at hide</summary>
+                        <p class="form-hint">Historical review, not a current payment instruction.</p>
+                        <ul>
+                            <li>Weekly run: <?= e($reviewed['run']['status'] ?? 'no run marker') ?></li>
+                            <li>Statement rows: <?= (int)($reviewed['rows']['current_rows'] ?? 0) ?> current, <?= (int)($reviewed['rows']['historical_rows'] ?? 0) ?> historical, <?= (int)($reviewed['rows']['inconsistent_links'] ?? 0) ?> inconsistent links</li>
+                            <li>Payout requests: <?= (int)($reviewed['payouts']['pending'] ?? 0) ?> pending (<?= money($reviewed['payouts']['pending_gross'] ?? 0) ?> gross), <?= (int)($reviewed['payouts']['paid'] ?? 0) ?> paid, <?= (int)($reviewed['payouts']['rejected'] ?? 0) ?> rejected, <?= (int)($reviewed['payouts']['missing'] ?? 0) ?> missing</li>
+                            <li>Reservations: <?= (int)($reviewed['reservations']['reserved'] ?? 0) ?> reserved (<?= money($reviewed['reservations']['reserved_gross'] ?? 0) ?> gross), <?= (int)($reviewed['reservations']['paid'] ?? 0) ?> paid, <?= (int)($reviewed['reservations']['released'] ?? 0) ?> released</li>
+                            <li>Archived reservations: <?= (int)($reviewed['archived_reservations']['paid'] ?? 0) ?> paid, <?= (int)($reviewed['archived_reservations']['released'] ?? 0) ?> released</li>
+                            <li>Qualification evidence: <?= (int)($reviewed['qualifications']['current'] ?? 0) ?> current, <?= (int)($reviewed['qualifications']['historical'] ?? 0) ?> historical; <?= (int)($reviewed['regenerations']['total'] ?? 0) ?> previous generation(s)</li>
+                            <li>Linked revision statements: earlier <?= !empty($reviewed['lineage']['source']) ? '#' . (int)$reviewed['lineage']['source'] : 'none' ?>, later <?= !empty($reviewed['lineage']['successor']) ? '#' . (int)$reviewed['lineage']['successor'] : 'none' ?></li>
+                        </ul>
+                    </details>
+                    <?php endif; ?></li>
+                <?php endforeach; ?>
+            </ul>
+        </details>
+    <?php endif; ?>
     <?php if ($canRegenerate): ?>
         <form method="post">
-            <?= csrf_field() ?><input type="hidden" name="action" value="report_regenerate"><input type="hidden" name="id" value="<?= (int)$statement['id'] ?>"><input type="hidden" name="generation" value="<?= (int)$statement['regeneration_token'] ?>">
+            <?= csrf_field() ?><input type="hidden" name="action" value="report_regenerate"><input type="hidden" name="id" value="<?= (int)$statement['id'] ?>"><input type="hidden" name="generation" value="<?= (int)$statement['regeneration_token'] ?>"><input type="hidden" name="visibility" value="<?= e($visibilityVersion) ?>">
             <label style="display:block;margin:8px 0"><input type="checkbox" name="confirm_regenerate" value="1" required>
                 I reviewed this report and checked any external transfers before regenerating.</label>
             <button class="btn btn-outline btn-sm" type="submit" data-confirm="Regenerate this same statement with outstanding amounts? Unpaid reservations will be released and recalculated. Paid and legacy held requests stay intact and are subtracted. Check for any external transfer first. No wallet debit, refund or bank transfer occurs now.">Regenerate Statement</button>
@@ -386,18 +432,23 @@ require __DIR__ . '/../includes/dash_header.php';
 </div>
 <?php endif; ?>
 
-<?php if ($recentStatements && !$statement): ?>
-<div class="card">
-    <div class="card-title">📄 Weekly Payout Statements</div>
+<?php if (!$statement): ?>
+<div class="card" id="weeklyStatements">
+    <div class="card-title">📄 <?= $showHidden ? 'Hidden Weekly Payout Statements' : 'Weekly Payout Statements' ?></div>
+    <p><a class="btn btn-outline btn-sm" href="payouts.php<?= $showHidden ? '' : '?hidden=1' ?>"><?= $showHidden ? '← Visible Statements' : 'Hidden Statements' ?></a></p>
+    <p class="form-hint">Deleting from this list reviews dependencies and hides the statement. All payouts, reservations, member records and history remain; pending amounts are not cancelled.</p>
+    <?php if (!$recentStatements): ?>
+        <div class="empty-state"><?= $showHidden ? 'No hidden weekly statements.' : 'No visible weekly statements.' ?></div>
+    <?php else: ?>
     <div class="table-wrap" style="box-shadow:none">
         <table class="table table-dt">
             <thead>
-                <tr><th>Statement</th><th>Week</th><th>Generated</th><th>Report status</th><th>Members</th><th>Gross at generation</th><th>Net at generation</th><th>Not created</th><th></th></tr>
+                <tr><th>Statement</th><th>Week</th><th>Generated</th><th>Report status</th><th>Members</th><th>Gross at generation</th><th>Net at generation</th><th>Not created</th><th>Actions</th></tr>
             </thead>
             <tbody>
 <?php foreach ($recentStatements as $st): ?>
             <tr>
-                <td><b>#<?= (int)$st['id'] ?></b></td>
+                <td><b>#<?= (int)$st['id'] ?></b><?php if ($showHidden): ?><br><small>Hidden <?= e(dmy($st['hidden_at'], true)) ?> by #<?= (int)$st['hidden_by'] ?></small><?php endif; ?></td>
                 <td><?= payout_statement_week_label($st) ?></td>
                 <td><?= dmy($st['run_ts'], true) ?></td>
                 <td><?php [$label, $style] = $st['superseded_by'] ? ['Superseded', 'secondary'] : weekly_report_status($st['report_status']); ?><?= badge($label, $style) ?></td>
@@ -405,12 +456,20 @@ require __DIR__ . '/../includes/dash_header.php';
                 <td><?= money($st['total_gross']) ?></td>
                 <td><b><?= money($st['total_net']) ?></b></td>
                 <td><?= (int)$st['members_blocked'] ? badge((int)$st['members_blocked'] . ' not created', 'warning') : '—' ?></td>
-                <td><a class="btn btn-outline btn-sm" href="payouts.php?statement=<?= (int)$st['id'] ?>">View Statement →</a></td>
+                <td><div class="table-actions"><a class="btn btn-outline btn-sm" href="payouts.php?statement=<?= (int)$st['id'] ?>">View Statement →</a>
+                    <?php if ($showHidden): ?>
+                    <form method="post" action="payout_delete.php" class="inline-form">
+                        <?= csrf_field() ?><input type="hidden" name="action" value="restore"><input type="hidden" name="id" value="<?= (int)$st['id'] ?>"><input type="hidden" name="hide_id" value="<?= (int)$st['hide_id'] ?>">
+                        <button class="btn btn-outline btn-sm" type="submit">Restore</button>
+                    </form>
+                    <?php else: ?><a class="btn btn-danger btn-sm" href="payout_delete.php?id=<?= (int)$st['id'] ?>">Delete</a><?php endif; ?>
+                </div></td>
             </tr>
             <?php endforeach; ?>
             </tbody>
             </table>
     </div>
+    <?php endif; ?>
 </div>
 <?php endif; ?>
 

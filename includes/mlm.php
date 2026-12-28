@@ -698,6 +698,7 @@ function payout_entitlement_difference($userId, $upto = null, $lock = false, $th
 /* New weekly reports reserve wallet funds; legacy payout requests keep their
  * original held/debited accounting. */
 require_once __DIR__ . '/weekly_payouts.php';
+require_once __DIR__ . '/weekly_payout_visibility.php';
 
 /** Protect payout spreadsheet exports from member-supplied formula cells. */
 function payout_csv_rows(array $rows)

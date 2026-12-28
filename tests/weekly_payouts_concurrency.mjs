@@ -337,6 +337,85 @@ try {
   check(replace[0] && spend === null && +s.reserved === 1000 && +s.wallet_balance === 1000,
     'atomic regeneration never exposes a gap in which another operation can spend the reservation');
 
+  await reset();
+  const hideSource = await json('generate_payout_report()');
+  const hideId = hideSource[2].statement_id;
+  const hideToken = await json(`weekly_payout_visibility_token(weekly_payout_visibility_preview(${hideId}))`);
+  const hides = await Promise.all(Array.from({length:4}, () => json(`weekly_payout_hide_statement(${hideId},1,${quote(hideToken)})`)));
+  const hideEvent = hides.find(result => result[0])?.[2];
+  s = await state();
+  check(hides.filter(result => result[0]).length === 1 && hideEvent
+      && +(await json(`q_val('SELECT COUNT(*) FROM weekly_payout_statement_hides WHERE statement_id=${hideId} AND active_hide=1')`)) === 1
+      && +s.statements === 1 && +s.reserved === 1000 && +s.wallet_balance === 1000 && +s.payout_debits === 0 && +s.refunds === 0,
+    'simultaneous hides create one audit event and leave the statement and all reserved funds untouched');
+  const restores = await Promise.all(Array.from({length:4}, () => json(`weekly_payout_restore_statement(${hideId},1,${hideEvent})`)));
+  check(restores.filter(result => result[0]).length === 1
+      && +(await json(`q_val('SELECT COUNT(*) FROM weekly_payout_statement_hides WHERE statement_id=${hideId} AND active_hide IS NULL')`)) === 1,
+    'simultaneous restores complete once and preserve the original hide event');
+
+  await reset();
+  const hideFirst = await json('generate_payout_report()');
+  const hideFirstId = hideFirst[2].statement_id;
+  const hideFirstToken = await json(`weekly_payout_visibility_token(weekly_payout_visibility_preview(${hideFirstId}))`);
+  const hideThenRegen = await concurrentWithHeldTransaction(
+    `$hide=weekly_payout_hide_statement(${hideFirstId},1,${quote(hideFirstToken)}); if (!$hide[0]) { throw new RuntimeException($hide[1]); }`,
+    `regenerate_weekly_payout_report(${hideFirstId},1,0,'0:0')`);
+  s = await state();
+  check(hideThenRegen.wasBlocked && !hideThenRegen.result[0] && hideThenRegen.result[1].includes('visibility changed')
+      && +s.statements === 1 && +s.reserved === 1000 && +s.wallet_balance === 1000 && +s.payout_debits === 0 && +s.refunds === 0,
+    'regeneration waits for a concurrent hide and rejects the pre-hide form without a release or new reservation');
+
+  await reset();
+  const regenFirst = await json('generate_payout_report()');
+  const regenFirstId = regenFirst[2].statement_id;
+  const regenFirstToken = await json(`weekly_payout_visibility_token(weekly_payout_visibility_preview(${regenFirstId}))`);
+  const regenThenHide = await concurrentWithHeldTransaction(
+    `$regen=regenerate_weekly_payout_report(${regenFirstId},1,0); if (!$regen[0]) { throw new RuntimeException($regen[1]); }`,
+    `weekly_payout_hide_statement(${regenFirstId},1,${quote(regenFirstToken)})`);
+  s = await state();
+  check(regenThenHide.wasBlocked && !regenThenHide.result[0] && regenThenHide.result[1].includes('dependencies changed')
+      && +(await json(`q_val('SELECT COUNT(*) FROM weekly_payout_statement_hides WHERE statement_id=${regenFirstId}')`)) === 0
+      && +s.statements === 1 && +s.reserved === 1000 && +s.wallet_balance === 1000 && +s.payout_debits === 0 && +s.refunds === 0,
+    'hide waits for a concurrent regeneration and rejects its outdated dependency review');
+
+  await reset();
+  const hideBeforePaid = await json('generate_payout_report()');
+  const hideBeforePaidId = hideBeforePaid[2].statement_id;
+  const hideBeforePaidToken = await json(`weekly_payout_visibility_token(weekly_payout_visibility_preview(${hideBeforePaidId}))`);
+  const hideThenPaid = await concurrentWithHeldTransaction(
+    `$hide=weekly_payout_hide_statement(${hideBeforePaidId},1,${quote(hideBeforePaidToken)}); if (!$hide[0]) { throw new RuntimeException($hide[1]); }`,
+    `process_weekly_payout_report(${hideBeforePaidId},'paid',1,0,'0:0')`);
+  s = await state();
+  check(hideThenPaid.wasBlocked && !hideThenPaid.result[0] && hideThenPaid.result[1].includes('visibility changed')
+      && +s.reserved === 1000 && +s.paid === 0 && +s.payout_debits === 0 && +s.wallet_balance === 1000,
+    'a pre-hide Paid form waits and is rejected after the hide commits');
+
+  await reset();
+  const paidBeforeHide = await json('generate_payout_report()');
+  const paidBeforeHideId = paidBeforeHide[2].statement_id;
+  const paidBeforeHideToken = await json(`weekly_payout_visibility_token(weekly_payout_visibility_preview(${paidBeforeHideId}))`);
+  const paidThenHide = await concurrentWithHeldTransaction(
+    `$paid=process_weekly_payout_report(${paidBeforeHideId},'paid',1); if (!$paid[0]) { throw new RuntimeException($paid[1]); }`,
+    `weekly_payout_hide_statement(${paidBeforeHideId},1,${quote(paidBeforeHideToken)})`);
+  s = await state();
+  check(paidThenHide.wasBlocked && !paidThenHide.result[0] && paidThenHide.result[1].includes('dependencies changed')
+      && +(await json(`q_val('SELECT COUNT(*) FROM weekly_payout_statement_hides WHERE statement_id=${paidBeforeHideId}')`)) === 0
+      && +s.paid === 1 && +s.payout_debits === 1 && +s.wallet_balance === 0 && +s.refunds === 0,
+    'hide waits for concurrent payment and requires a new review of the paid dependencies');
+
+  await reset();
+  const schedulerSource = await json('generate_payout_report()');
+  const schedulerId = schedulerSource[2].statement_id;
+  const schedulerToken = await json(`weekly_payout_visibility_token(weekly_payout_visibility_preview(${schedulerId}))`);
+  const hideThenScheduler = await concurrentWithHeldTransaction(
+    `$hide=weekly_payout_hide_statement(${schedulerId},1,${quote(schedulerToken)}); if (!$hide[0]) { throw new RuntimeException($hide[1]); }`,
+    'generate_payout_report()');
+  s = await state();
+  check(hideThenScheduler.wasBlocked && hideThenScheduler.result[0] && hideThenScheduler.result[2].outcome === 'existing'
+      && hideThenScheduler.result[2].statement_id === schedulerId && +s.statements === 1 && +s.payouts === 1
+      && +s.reserved === 1000 && +s.wallet_balance === 1000 && +s.payout_debits === 0,
+    'scheduler waits for hiding and continues to treat the existing hidden week as closed');
+
   console.log(`OK: ${checks} concurrent scenarios`);
 } catch (err) {
   console.error(err.stack || err);

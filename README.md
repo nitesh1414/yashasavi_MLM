@@ -39,8 +39,8 @@ super-admin MLM management console, in one self-contained PHP + MySQL codebase w
 - Commission ledger with filters + CSV export
 - Weekly payout reports automatically generated on superadmin visits from Monday,
   with Saturday green-ID / 3,000-Self-BV qualification, reservation-safe wallets,
-  audited outstanding-only regeneration and CSV export; manual/legacy requests
-  are handled individually
+  audited outstanding-only regeneration, dependency-reviewed reversible hiding and
+  CSV export; manual/legacy requests are handled individually
 - E-wallets: full transaction ledger + manual credit/debit adjustments
 - MLM plan settings (joining BV, sponsor rate, pair unit and rate, placement first-match
   percentage, points, TDS, admin charge and payout minimum)
@@ -181,6 +181,27 @@ original dates and payments rather than guessing a week. Regeneration also stops
 any statement for that Saturday has an inconsistent payout link; accounting must
 reconcile the records first.
 
+**Hide a statement:** In **Weekly Payout Statements**, an active superadmin can select
+**Delete**, review the linked requests, reservations, qualification evidence and
+history, and confirm **Hide Statement**. This removes it only from the superadmin's
+main statement list; the statement, payouts, wallet entries and all audit records
+remain. Pending requests and reserved funds are **not cancelled or released** and
+can still be processed. Members still see their own statements and receipts. A hidden
+statement can be viewed or restored from **Hidden Statements**, with hide/restore
+actors, timestamps and the reviewed dependency summary retained. Changes to the
+reviewed dependencies require a fresh review; old payment/regeneration forms are
+also rejected after a hide or restore. Reviewing and confirming coordinate with
+other income/payout writes and may take longer for large statement histories.
+
+A completed Saturday statement or scheduler marker keeps that week closed to
+automatic re-creation; hiding does not reserve more money for that week. A legacy
+statement with a non-Saturday cutoff does not map to a separate Saturday report;
+accounting must review its dates rather than assume that another week is closed.
+To explicitly regenerate the same statement later, restore it first and review the
+normal regeneration/transfer warnings. A superadmin page visit can still independently
+create **other** due weekly reports and reserve their eligible funds, as described
+above; hiding or restoring does not itself generate, settle, or refund a payout.
+
 Old legacy pending requests were already debited and are not converted to
 reservations or debited again. They remain individually managed. A legacy weekly
 request can be marked paid only with proven cutoff qualification; otherwise it
@@ -188,17 +209,21 @@ stays held until reviewed or explicitly rejected through the one-time refund pat
 Separate manual withdrawal requests retain their existing behavior.
 
 **Upgrade:** During a backed-up maintenance window, stop all old workers and
-external writers, apply the additive tables in `DATABASE_CHANGES.sql`, deploy the
-new code, and run `php cron/weekly_payout_baseline.php --capture` against the intended
-database while writers remain stopped. The authenticated `install/upgrade.php`
-performs the same observation. Both paths are idempotent; neither creates a report
-or changes a payout, and neither backdates Self BV. Verify the application clock,
-`APP_TIMEZONE` and the saved observations before resuming workers. A superadmin panel
-visit can then independently generate a due report. After an in-place regeneration,
-older application code cannot safely distinguish the historical rows from the current
-statement, even if all reservations have been settled; do not roll back by merely
-dropping the archive tables. See the SQL file for the full backup, compatibility,
-rollback and accounting precautions.
+external writers, apply the additive tables in `DATABASE_CHANGES.sql` and deploy the
+new code. If the weekly baseline has not already been captured, run
+`php cron/weekly_payout_baseline.php --capture` against the intended database while
+writers remain stopped. The authenticated `install/upgrade.php` also performs this
+observation. Both paths are idempotent; neither creates a report or changes a payout,
+and neither backdates Self BV. Verify the application clock, `APP_TIMEZONE` and the
+saved observations before resuming workers. A direct 1.8.62 → 1.8.63 upgrade adds the
+`weekly_payout_statement_hides` table without rewriting financial data or requiring a
+new baseline if one is already captured. A superadmin
+panel visit can independently generate a due report after the upgrade. Older code
+does not honor hidden statements and must not run alongside this release. After an
+in-place regeneration, older application code cannot safely distinguish the historical
+rows from the current statement, even if all reservations have been settled; do not
+roll back by merely dropping the archive tables. See the SQL file for full backup,
+compatibility, rollback and accounting precautions.
 
 ## Member dashboard milestones
 
@@ -263,7 +288,7 @@ never run them against a live database or reuse the test site for real users.
 ```sh
 for scenario in lifecycle scheduling auto_visit legacy upgrade reconciliation rollback multiweek \
   eligibility kyc storage cutoff plan_history baseline regeneration regeneration_legacy \
-  regeneration_chain regeneration_rollback cutoff_settlement; do
+  regeneration_chain regeneration_rollback cutoff_settlement visibility; do
   YASH_TEST_DB=yash_test_weekly YASH_TEST_ALLOW_RESET=1 php tests/weekly_payouts_test.php "$scenario" || break
 done
 YASH_TEST_DB=yash_test_weekly_race YASH_TEST_ALLOW_RESET=1 node tests/weekly_payouts_concurrency.mjs
@@ -271,7 +296,7 @@ YASH_TEST_DB=yash_test_weekly_migration YASH_TEST_ALLOW_RESET=1 node tests/weekl
 ```
 
 The migration test needs `mysql2` and repeatedly executes the complete standalone SQL
-and baseline command, including a direct 1.8.61 upgrade. For the browser/upgrade test,
+and baseline command, including direct 1.8.61 and 1.8.62 upgrades. For the browser/upgrade test,
 configure a separate loopback site to use a fresh disposable DB with the default
 `Asia/Kolkata` timezone, then:
 
@@ -281,9 +306,9 @@ YASH_TEST_DB=yash_test_weekly_ui YASH_TEST_ALLOW_WRITES=1 \
   YASH_TEST_BASE_URL=http://127.0.0.1:8080 node tests/weekly_payouts_ui_test.mjs
 ```
 
-The browser test verifies a DB/site marker, temporarily drops the eight evidence and
-history tables, runs the web upgrader, and exercises permissions, CSRF, statements,
-regeneration and actual test payments. It leaves its fixtures in the test DB. Browser
+The browser test verifies a DB/site marker, temporarily drops the evidence, history
+and visibility tables, runs the web upgrader, and exercises permissions, CSRF,
+statement hiding/restoration, regeneration and actual test payments. It leaves its fixtures in the test DB. Browser
 dependencies and optional test credentials are described below. Do not run destructive
 suites in parallel against the same DB.
 

@@ -80,14 +80,14 @@ try {
   // remain, but the evidence and in-place regeneration tables are absent.
   const newTables = ['weekly_payout_reservation_archive','weekly_payout_regeneration_qualifications',
     'weekly_payout_regeneration_rows','weekly_payout_regenerations'];
-  for (const table of [...newTables,'weekly_payout_qualifications','weekly_payout_generations','weekly_payout_plan_history','weekly_payout_bv_baselines']) {
+  for (const table of ['weekly_payout_statement_hides',...newTables,'weekly_payout_qualifications','weekly_payout_generations','weekly_payout_plan_history','weekly_payout_bv_baselines']) {
     await db.query('DROP TABLE `' + table + '`');
   }
   const before = await financialState();
   const sql = await readFile(path.join(root,'DATABASE_CHANGES.sql'),'utf8');
   await db.query(sql); // Execute the entire developer handoff, not an extracted subset.
-  const count = await value("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND ENGINE='InnoDB' AND TABLE_NAME IN ('weekly_payout_bv_baselines','weekly_payout_plan_history','weekly_payout_generations','weekly_payout_qualifications','weekly_payout_regenerations','weekly_payout_regeneration_rows','weekly_payout_regeneration_qualifications','weekly_payout_reservation_archive')");
-  check(+count === 8 && equal(await financialState(),before), 'the complete SQL handoff creates all eight evidence and history tables without rewriting existing business data');
+  const count = await value("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND ENGINE='InnoDB' AND TABLE_NAME IN ('weekly_payout_bv_baselines','weekly_payout_plan_history','weekly_payout_generations','weekly_payout_qualifications','weekly_payout_regenerations','weekly_payout_regeneration_rows','weekly_payout_regeneration_qualifications','weekly_payout_reservation_archive','weekly_payout_statement_hides')");
+  check(+count === 9 && equal(await financialState(),before), 'the complete SQL handoff creates evidence, history and visibility tables without rewriting existing business data');
   const noFlag = await runPhp(`$argv=['cron/weekly_payout_baseline.php']; require ${JSON.stringify(root + '/cron/weekly_payout_baseline.php')};`);
   check(noFlag.status !== 0 && +(await value('SELECT COUNT(*) FROM weekly_payout_bv_baselines')) === 0, 'the standalone capture requires explicit confirmation');
   const output = await runPhpOk(`$argv=['cron/weekly_payout_baseline.php','--capture']; require ${JSON.stringify(root + '/cron/weekly_payout_baseline.php')};`);
@@ -113,6 +113,19 @@ try {
       && equal([await rows('SELECT * FROM weekly_payout_bv_baselines ORDER BY user_id'),
         await rows('SELECT * FROM weekly_payout_plan_history ORDER BY id')],evidenceBefore),
     'upgrading an existing 1.8.61 installation adds the complete audit schema without changing evidence, reservations or payments');
+  // A direct 1.8.62 -> 1.8.63 upgrade adds only the new visibility ledger.
+  await db.query('DROP TABLE weekly_payout_statement_hides');
+  await db.query(sql);
+  const hideSchema = await one("SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='weekly_payout_statement_hides'");
+  const hideUnique = await value("SELECT COUNT(DISTINCT INDEX_NAME) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='weekly_payout_statement_hides' AND INDEX_NAME='uq_weekly_hide_active' AND NON_UNIQUE=0");
+  check(hideSchema && hideSchema.ENGINE === 'InnoDB' && +hideUnique === 1
+      && +(await value('SELECT COUNT(*) FROM weekly_payout_statement_hides')) === 0
+      && equal(await financialState(),before) && equal([await rows('SELECT * FROM weekly_payout_bv_baselines ORDER BY user_id'),
+        await rows('SELECT * FROM weekly_payout_plan_history ORDER BY id')],evidenceBefore),
+    'direct 1.8.62 upgrade adds a transactional, unique visibility ledger without changing financial records or evidence');
+  await db.query(sql);
+  check(equal(await financialState(),before) && +(await value('SELECT COUNT(*) FROM weekly_payout_statement_hides')) === 0,
+    'repeating the 1.8.63 handoff is idempotent');
   const processed = JSON.parse(await runPhpOk(`define('YASH_CLI',true); require ${JSON.stringify(root + '/includes/init.php')};
     $paid=process_weekly_payout_report(${+setup.statement},'paid',1);
     $revision=regenerate_weekly_payout_report(${+setup.statement},1);

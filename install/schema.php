@@ -514,6 +514,21 @@ return [
     INDEX idx_weekly_archive_statement (statement_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
 
+/* Hiding a statement never deletes its financial dependencies. NULL active
+ * markers allow multiple restored events but only one current hide per id. */
+"CREATE TABLE IF NOT EXISTS weekly_payout_statement_hides (
+    id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    statement_id INT UNSIGNED NOT NULL,
+    active_hide TINYINT UNSIGNED NULL DEFAULT 1,
+    hidden_at DATETIME NOT NULL,
+    hidden_by INT UNSIGNED NOT NULL,
+    dependency_json LONGTEXT NOT NULL,
+    restored_at DATETIME NULL,
+    restored_by INT UNSIGNED NULL,
+    UNIQUE KEY uq_weekly_hide_active (statement_id, active_hide),
+    INDEX idx_weekly_hide_statement (statement_id, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+
 "CREATE TABLE IF NOT EXISTS plan_settings (
     id TINYINT UNSIGNED NOT NULL PRIMARY KEY,
     activation_bv DECIMAL(12,2) NOT NULL DEFAULT 100,
