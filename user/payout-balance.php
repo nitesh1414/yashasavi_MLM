@@ -159,9 +159,9 @@ $adminFee = (float)$plan['admin_charge_percent'];
 
 <div class="card" id="weekly-statements">
     <div class="card-title">📊 My Weekly Payout Statements</div>
-    <p class="form-hint" style="margin:6px 0 10px">Statements are scheduled for <b>Sunday</b> after the week closes.
-        Amounts are snapshots at generation and may include older unpaid eligible income. Your current status is shown below;
-        an unpaid/released row carries forward. Deductions on unpaid or released rows have not been applied as payments.</p>
+    <p class="form-hint" style="margin:6px 0 10px">Weekly reports are generated after Saturday closes. Your ID must have been green or your Self BV at least 3,000 by that Saturday; manual activation alone does not qualify a red ID.
+        Earlier unpaid eligible income can carry forward once qualified. Amounts are generation snapshots; superseded snapshots are retained as history, not new payments.
+        Deductions on unpaid or released rows have not been applied as payments.</p>
     <?php if (!$myStatements): ?>
         <div class="empty-state"><span class="es-ico">📊</span>No payout statements yet. Your weekly statement appears here
             once the company generates the weekly payout report and you are payout-eligible.</div>
@@ -174,7 +174,7 @@ $adminFee = (float)$plan['admin_charge_percent'];
             <tbody>
 <?php foreach ($myStatements as $st): ?>
             <tr>
-                <td><b>#<?= (int)$st['id'] ?></b></td>
+                <td><b>#<?= (int)$st['id'] ?></b><?php if ($st['superseded_by']): ?><br><small>Historical / superseded</small><?php endif; ?></td>
                 <td><?= payout_statement_week_label($st) ?></td>
                 <td><?= dmy($st['run_ts'], true) ?></td>
                 <td><?= $st['kyc_status'] === 'verified' ? badge('Completed', 'success') : badge('Not completed', 'danger') ?></td>

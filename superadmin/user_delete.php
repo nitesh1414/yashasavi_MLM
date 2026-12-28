@@ -53,6 +53,8 @@ $businessRecords = (int)q_val("SELECT COUNT(*) FROM commissions WHERE user_id = 
     + (int)q_val("SELECT COUNT(*) FROM wallet_transactions WHERE user_id = ?", [$id])
     + (int)q_val("SELECT COUNT(*) FROM payouts WHERE user_id = ?", [$id])
     + (int)q_val("SELECT COUNT(*) FROM payout_statement_rows WHERE user_id = ?", [$id])
+    + (int)q_val("SELECT COUNT(*) FROM weekly_payout_qualifications WHERE user_id = ?", [$id])
+    + (int)q_val("SELECT COUNT(*) FROM weekly_payout_bv_baselines WHERE user_id = ? AND self_bv <> 0", [$id])
     + (int)q_val("SELECT COUNT(*) FROM bv_logs WHERE user_id = ?", [$id])
     + (int)q_val("SELECT COUNT(*) FROM points_logs WHERE user_id = ?", [$id]);
 if ($businessRecords || (float)$u['self_bv'] != 0 || (float)$u['left_bv'] != 0 || (float)$u['right_bv'] != 0
@@ -102,6 +104,8 @@ if (is_post()) {
                 + (int)q_val("SELECT COUNT(*) FROM wallet_transactions WHERE user_id = ?", [$id])
                 + (int)q_val("SELECT COUNT(*) FROM payouts WHERE user_id = ?", [$id])
                 + (int)q_val("SELECT COUNT(*) FROM payout_statement_rows WHERE user_id = ?", [$id])
+                + (int)q_val("SELECT COUNT(*) FROM weekly_payout_qualifications WHERE user_id = ?", [$id])
+                + (int)q_val("SELECT COUNT(*) FROM weekly_payout_bv_baselines WHERE user_id = ? AND self_bv <> 0", [$id])
                 + (int)q_val("SELECT COUNT(*) FROM bv_logs WHERE user_id = ?", [$id])
                 + (int)q_val("SELECT COUNT(*) FROM points_logs WHERE user_id = ?", [$id]);
             if ($ready) {
@@ -120,6 +124,9 @@ if (is_post()) {
                 throw new RuntimeException('The member now has linked business data. Nothing was deleted; block them instead.');
             }
             if ($ready) { q("DELETE FROM income_matching_state WHERE user_id = ?", [$id]); }
+            // An unused zero-BV observation alone must not leave an orphan or
+            // prevent deletion; actual qualification rows are blocked above.
+            q("DELETE FROM weekly_payout_bv_baselines WHERE user_id = ?", [$id]);
             q("DELETE FROM users WHERE id = ?", [$id]);
         });
     } catch (Throwable $ex) {

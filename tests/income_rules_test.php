@@ -46,6 +46,14 @@ function test_member($name, $sponsor, $parent, $leg)
     if (!$ok) { throw new RuntimeException('Test member registration failed: ' . $code); }
     return $id;
 }
+function test_old_payout_qualification($id)
+{
+    // These payout fixtures intentionally backdate earnings; backdate actual
+    // member creation and qualification evidence as well, not just income.
+    q("UPDATE users SET created_at='2020-01-01 00:00:00',self_bv=3000 WHERE id=?", [$id]);
+    q("INSERT INTO bv_logs (user_id,kind,bv,balance_after,note,created_at)
+       VALUES (?,'self',3000,3000,'Dated payout test qualification','2020-01-02 00:00:00')", [$id]);
+}
 function test_order($id, $bv)
 {
     static $n = 0; $n++;
@@ -347,6 +355,7 @@ if ($scenario === 'payouts') {
     test_eq(payout_eligible_amount($a), 0, 'an overpayment clamps request eligibility to zero');
     // Another member has an old earning corrected down today, plus manual wallet funds.
     $b = test_member('B', 1, 1, 'R');
+    test_old_payout_qualification($b);
     q("UPDATE users SET kyc_status='verified',bank_name='Test Bank',bank_account_no='456',bank_ifsc='TEST0001' WHERE id=?", [$b]);
     add_commission($b, null, 'binary', 1000, 0, null, 'Earlier income');
     q("UPDATE commissions SET created_at=DATE_SUB(NOW(), INTERVAL 21 DAY) WHERE user_id=?", [$b]);
@@ -356,6 +365,7 @@ if ($scenario === 'payouts') {
     });
     test_eq(payout_eligible_amount($b), 0, 'negative correction reduces current payout eligibility');
     $c = test_member('C', 1, $a, 'L');
+    test_old_payout_qualification($c);
     q("UPDATE users SET kyc_status='verified',bank_name='Snapshot Bank',bank_account_no='789',bank_ifsc='TEST0001' WHERE id=?", [$c]);
     add_commission($c, null, 'binary', 600, 0, null, 'Completed-week income');
     q("UPDATE commissions SET created_at=DATE_SUB(NOW(), INTERVAL 21 DAY) WHERE user_id=?", [$c]);
@@ -402,6 +412,7 @@ if ($scenario === 'payouts') {
     test_check($smallEstimate['tds'] == 0.03 && $smallEstimate['admin'] == 0.02 && $smallEstimate['net'] == 0,
         'small illustrative period uses the same safe rounding');
     $d = test_member('D', 1, $a, 'R');
+    test_old_payout_qualification($d);
     q("UPDATE users SET kyc_status='verified',bank_name='Test Bank',bank_account_no='012',bank_ifsc='TEST0001' WHERE id=?", [$d]);
     add_commission($d, null, 'binary', 0.05, 0, null, 'Small completed-week income');
     q("UPDATE commissions SET created_at=DATE_SUB(NOW(), INTERVAL 21 DAY) WHERE user_id=?", [$d]);
@@ -480,6 +491,7 @@ if ($scenario === 'offset') {
 
 if ($scenario === 'payout_timing') {
     $a = test_member('A', 1, 1, 'L');
+    test_old_payout_qualification($a);
     q("UPDATE users SET kyc_status='verified',bank_name='Test Bank',bank_account_no='123',bank_ifsc='TEST0001' WHERE id=?", [$a]);
     add_commission($a, null, 'binary', 1000, 0, null, 'Old matching income');
     q("UPDATE commissions SET created_at=DATE_SUB(NOW(), INTERVAL 21 DAY) WHERE user_id=?", [$a]);

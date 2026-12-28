@@ -408,6 +408,54 @@ return [
     INDEX idx_weekly_statement (statement_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
 
+/* Evidence and immutable revision links for cutoff-qualified weekly payouts.
+ * Baselines are observations made at their actual timestamp, never backdated. */
+"CREATE TABLE IF NOT EXISTS weekly_payout_bv_baselines (
+    user_id INT UNSIGNED NOT NULL PRIMARY KEY,
+    self_bv DECIMAL(14,2) NOT NULL,
+    observed_at DATETIME NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+
+"CREATE TABLE IF NOT EXISTS weekly_payout_plan_history (
+    id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    activation_bv DECIMAL(12,2) NOT NULL,
+    effective_at DATETIME NOT NULL,
+    recorded_at DATETIME NOT NULL,
+    admin_id INT UNSIGNED NULL,
+    INDEX idx_weekly_plan_effective (effective_at, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+
+"CREATE TABLE IF NOT EXISTS weekly_payout_generations (
+    statement_id INT UNSIGNED NOT NULL PRIMARY KEY,
+    period_end DATE NOT NULL,
+    source_statement_id INT UNSIGNED NULL,
+    source_status VARCHAR(20) NULL,
+    source_run_json LONGTEXT NULL,
+    generated_by INT UNSIGNED NULL,
+    generated_at DATETIME NOT NULL,
+    cutoff_threshold DECIMAL(12,2) NULL,
+    threshold_source VARCHAR(60) NOT NULL,
+    excluded_ineligible INT UNSIGNED NOT NULL DEFAULT 0,
+    excluded_unverified INT UNSIGNED NOT NULL DEFAULT 0,
+    released_count INT UNSIGNED NOT NULL DEFAULT 0,
+    UNIQUE KEY uq_weekly_revision_source (source_statement_id),
+    INDEX idx_weekly_generation_period (period_end)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+
+"CREATE TABLE IF NOT EXISTS weekly_payout_qualifications (
+    statement_id INT UNSIGNED NOT NULL,
+    user_id INT UNSIGNED NOT NULL,
+    self_bv DECIMAL(14,2) NOT NULL,
+    observed_at DATETIME NOT NULL,
+    observation_source VARCHAR(40) NOT NULL,
+    bv_log_id INT UNSIGNED NULL,
+    green_threshold DECIMAL(12,2) NULL,
+    threshold_source VARCHAR(60) NOT NULL,
+    qualification_rule VARCHAR(20) NOT NULL,
+    PRIMARY KEY (statement_id, user_id),
+    INDEX idx_weekly_qualification_user (user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+
 "CREATE TABLE IF NOT EXISTS plan_settings (
     id TINYINT UNSIGNED NOT NULL PRIMARY KEY,
     activation_bv DECIMAL(12,2) NOT NULL DEFAULT 100,

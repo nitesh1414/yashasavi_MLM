@@ -38,8 +38,9 @@ super-admin MLM management console, in one self-contained PHP + MySQL codebase w
 - Orders: approve / reject — **approval instantly runs the commission engine**
 - Commission ledger with filters + CSV export
 - Weekly payout reports automatically generated on superadmin visits from Monday,
-  report-level Unpaid / In Process / Paid, reservation-safe wallets and CSV export;
-  manual/legacy requests are handled individually
+  with Saturday green-ID / 3,000-Self-BV qualification, reservation-safe wallets,
+  audited outstanding-only regeneration and CSV export; manual/legacy requests
+  are handled individually
 - E-wallets: full transaction ledger + manual credit/debit adjustments
 - MLM plan settings (joining BV, sponsor rate, pair unit and rate, placement first-match
   percentage, points, TDS, admin charge and payout minimum)
@@ -83,9 +84,10 @@ rules to existing members, an active superadmin can:
 
 The preview itself applies no income/BV changes, but authenticated superadmin panel
 visits can separately generate due weekly payout reports and reserve funds (see below).
-The separate control adds no new database migration; existing installations still need
-the earlier income and weekly payout tables. Review the safety and deployment procedure
-in [DATABASE_CHANGES.sql](DATABASE_CHANGES.sql) before use.
+The separate recalculation control adds no migration of its own. The weekly
+qualification/revision feature does add tables and prospective evidence capture;
+review the safety and deployment procedure in [DATABASE_CHANGES.sql](DATABASE_CHANGES.sql)
+before use.
 
 ## Requirements
 
@@ -129,26 +131,63 @@ fallback and can generate a completed week on Sunday. The existing CLI-only
 eligibility and returns nonzero on failure. A previously configured server cron
 is no longer necessary and may be removed by the server operator.
 
-Reports include eligible sponsor, matching, placement first-match and rank income
-through Saturday, including earlier unpaid income. The minimum, wallet availability,
-active status, verified KYC and bank details apply. Eligible gross amounts are
-reserved at generation: the displayed wallet balance is unchanged, but those funds
-cannot be spent or requested again. Ineligible income carries forward. The report
-starts **Unpaid**; a superadmin may mark it **In Process** or **Paid**. Paid rechecks
-eligibility and bank details, debits each still-eligible gross reservation exactly
-once in one transaction, and leaves ineligible rows unpaid. Members who become
-eligible after generation are included in a later report, not added to the existing
-reservation batch. Uploading new KYC documents sends verification back to Pending;
-a superadmin must review the current documents before verifying them. An empty
-report may be finalized as Paid with zero members paid; individual ineligible rows
-still show Unpaid. Deductions are recorded at generation and lifetime earned is not
-reduced by the payout. This action records payment only: **it does not initiate a
-bank transfer**. Arrange and verify the actual bank payment separately. A superadmin
-can explicitly release all remaining
-reservations on an unpaid report, for example before correcting income; this leaves
-members unpaid and makes funds available without a debit or refund. Old pending
-payouts and separate manual requests were already debited and retain their original
-individual processing/refund behavior.
+**Saturday qualification:** A member appears in a weekly statement only if dated
+Self BV evidence proves that, by Saturday 23:59:59 in `APP_TIMEZONE`, their tree ID
+was green under the threshold then in effect **or** their Self BV was at least 3,000.
+The tree's threshold is the saved joining BV, with 3,000 as its fallback. Manually
+activating a red ID with less than 3,000 Self BV does **not** qualify it. Ineligible
+or historically unverified members are excluded before their income is calculated.
+Once a member qualifies, earlier unpaid eligible sponsor, matching, placement
+first-match and rank income can carry forward through that week's cutoff.
+
+The evidence uses dated Self BV logs or a dated saved-BV observation and recorded
+plan-threshold history. It never uses current BV, manual activation, or a later plan
+threshold as proof of an earlier Saturday. If the old threshold is unknown, only
+proven 3,000 Self BV qualifies; if no dated BV is available, the member is excluded
+and counted as unverified. The upgrade's baseline proves the saved BV only from the
+time of observation, not for past weeks. Review missing history with the accounting
+owner; do not invent or backdate evidence. The superadmin statement shows the
+qualification evidence and exclusion counts without listing excluded members.
+
+The minimum, wallet availability, active account, verified KYC and bank details
+still apply. Eligible gross amounts are **reserved, not debited** at generation;
+those funds cannot be spent or requested again. A report starts **Unpaid**. A
+superadmin can mark it **In Process** or **Paid**; Paid rechecks cutoff evidence,
+entitlement, current account, minimum, KYC and unchanged bank details, and debits
+each still-eligible reservation exactly once. A released or blocked row stays
+unpaid. Uploading new KYC documents returns verification to Pending. Deductions are
+recorded at generation; marking Paid records confirmation only and **does not send
+a bank transfer**. Arrange and verify transfers separately.
+
+**Regeneration:** On the current statement, a superadmin may explicitly regenerate
+an unpaid **or paid** completed week. The new snapshot is an **outstanding-only
+revision** at the original Saturday cutoff: unpaid reservations are released without
+a debit/refund, existing paid or held requests are subtracted, and only remaining
+eligible income is reserved. The original statement, paid records and audit trail
+remain accessible; superseded snapshots and exports are marked historical and are
+not new payment instructions. A member who qualified after that Saturday is still
+excluded from its revision. An In Process report must first be confirmed Paid or
+explicitly released. The release form requires acknowledgment that no external
+transfer was made for the released reservations; **check transfers before releasing
+or regenerating**. The application cannot detect or reverse an external transfer.
+Very old statements with non-Saturday cutoffs cannot be regenerated automatically;
+accounting must review their original dates and payments rather than guessing a week.
+
+Old legacy pending requests were already debited and are not converted to
+reservations or debited again. They remain individually managed. A legacy weekly
+request can be marked paid only with proven cutoff qualification; otherwise it
+stays held until reviewed or explicitly rejected through the one-time refund path.
+Separate manual withdrawal requests retain their existing behavior.
+
+**Upgrade:** During a backed-up maintenance window, stop all old workers and
+external writers, apply the additive tables in `DATABASE_CHANGES.sql`, deploy the
+new code, and run `php cron/weekly_payout_baseline.php --capture` against the intended
+database while writers remain stopped. The authenticated `install/upgrade.php`
+performs the same observation. Both paths are idempotent; neither creates a report
+or changes a payout, and neither backdates Self BV. Verify the application clock,
+`APP_TIMEZONE` and the saved observations before resuming workers. A superadmin panel
+visit can then independently generate a due report. See the SQL file for the full
+backup, compatibility, rollback and accounting precautions.
 
 ## Member dashboard milestones
 
@@ -203,6 +242,38 @@ available wallet, before deductions and other payout checks. Earlier prerequisit
 for named funds and rank images are in [DATABASE_CHANGES_1.8.54.md](DATABASE_CHANGES_1.8.54.md).
 Existing installations also need the v1.8.57 reward-delivery migration and the
 v1.8.58 status-enum upgrade described above.
+
+## Weekly payout regression tests
+
+These tests **drop/reseed tables and create financial records**. Create separate,
+empty `yash_test_*` databases and configure PHP to use the same test DB server;
+never run them against a live database or reuse the test site for real users.
+
+```sh
+for scenario in lifecycle scheduling auto_visit legacy upgrade reconciliation rollback multiweek \
+  eligibility kyc storage cutoff plan_history baseline regeneration regeneration_legacy \
+  regeneration_rollback cutoff_settlement; do
+  YASH_TEST_DB=yash_test_weekly YASH_TEST_ALLOW_RESET=1 php tests/weekly_payouts_test.php "$scenario" || break
+done
+YASH_TEST_DB=yash_test_weekly_race YASH_TEST_ALLOW_RESET=1 node tests/weekly_payouts_concurrency.mjs
+YASH_TEST_DB=yash_test_weekly_migration YASH_TEST_ALLOW_RESET=1 node tests/weekly_payouts_migration_test.mjs
+```
+
+The migration test needs `mysql2` and executes the complete standalone SQL and
+baseline command twice. For the browser/upgrade test, configure a separate loopback
+site to use a fresh disposable DB with the default `Asia/Kolkata` timezone, then:
+
+```sh
+YASH_TEST_DB=yash_test_weekly_ui YASH_TEST_ALLOW_RESET=1 php tests/seed_disposable.php
+YASH_TEST_DB=yash_test_weekly_ui YASH_TEST_ALLOW_WRITES=1 \
+  YASH_TEST_BASE_URL=http://127.0.0.1:8080 node tests/weekly_payouts_ui_test.mjs
+```
+
+The browser test verifies a DB/site marker, temporarily drops the four new tables,
+runs the web upgrader, and exercises permissions, CSRF, statements, regeneration
+and actual test payments. It leaves its fixtures in the test DB. Browser dependencies
+and optional test credentials are described below. Do not run destructive suites in
+parallel against the same DB.
 
 ## Dashboard regression tests
 

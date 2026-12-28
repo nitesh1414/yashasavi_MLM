@@ -25,7 +25,20 @@ if (is_post()) {
             [$ok, $msg] = process_payout($id, $action, $a['id'], post_str('reason'));
             $ok ? flash('success', $msg) : flash('error', $msg);
         }
+        if ($action === 'report_regenerate') {
+            if (post_str('confirm_regenerate') !== '1') {
+                flash('warning', 'Confirm that you reviewed the existing report and any external transfers before regenerating.');
+                redirect('payouts.php?statement=' . $id);
+            }
+            [$ok, $msg, $stats] = regenerate_weekly_payout_report($id, $a['id']);
+            $ok ? flash('success', $msg) : flash('warning', $msg);
+            redirect('payouts.php?statement=' . ($ok ? (int)$stats['statement_id'] : $id));
+        }
         if (in_array($action, ['report_in_process', 'report_paid', 'report_release'], true)) {
+            if ($action === 'report_release' && post_str('confirm_release') !== '1') {
+                flash('warning', 'Confirm that no external transfer was made for these reservations before releasing them.');
+                redirect('payouts.php?statement=' . $id);
+            }
             $reportAction = substr($action, 7);
             [$ok, $msg] = process_weekly_payout_report($id, $reportAction, $a['id']);
             $ok ? flash('success', $msg) : flash('warning', $msg);
@@ -73,28 +86,45 @@ $statementRows = $statement ? payout_statement_rows($statement['id']) : [];
 if ($statement && get_str('download') !== '') {
     $out = [];
     foreach ($statementRows as $r) {
-        $out[] = [$r['username'], $r['full_name'], $r['mobile'],
+        $out[] = [$statement['superseded_by'] ? 'SUPERSEDED - HISTORICAL' : ($statement['source_statement_id'] ? 'OUTSTANDING-ONLY REVISION' : 'CURRENT'),
+                  $statement['superseded_by'], $statement['source_statement_id'],
+                  $r['username'], $r['full_name'], $r['mobile'],
                   $r['bank_name'], $r['bank_account_no'], $r['bank_ifsc'],
                   $r['kyc_status'], $r['bank_ok'] ? 'Completed' : 'Not completed',
+                  $r['cutoff_self_bv'], $r['cutoff_observed_at'], $r['cutoff_observation_source'],
+                  $r['cutoff_green_threshold'], $r['cutoff_threshold_source'], $r['cutoff_qualification_rule'],
                   $r['gross'], $r['tds'], $r['admin_charge'], $r['net'], payout_statement_status($r)[0],
                   $r['payout_reason'] ?: $r['reason']];
     }
-    output_csv('payout-statement-' . date('Ymd', strtotime($statement['run_ts'])) . '.csv',
-        ['User ID', 'Name', 'Mobile', 'Bank Name', 'Account No', 'IFSC', 'KYC', 'Bank Details',
+    output_csv('payout-statement-' . (int)$statement['id'] . '-' . date('Ymd', strtotime($statement['run_ts'])) . '.csv',
+        ['Statement state', 'Superseded by statement', 'Revision of statement', 'User ID', 'Name', 'Mobile', 'Bank Name', 'Account No', 'IFSC', 'KYC', 'Bank Details',
+         'Self BV at cutoff', 'BV observed at', 'BV evidence', 'Green threshold at cutoff', 'Threshold evidence', 'Qualification',
          'Gross Amount', 'TDS', 'Admin Charge', 'Net at generation', 'Current payout status', 'Reason'], payout_csv_rows($out));
 }
-$recentStatements = q_all("SELECT s.*, w.status AS report_status FROM payout_statements s
-                           LEFT JOIN weekly_payout_runs w ON w.statement_id=s.id ORDER BY s.period_date DESC, s.id DESC");
+$recentStatements = q_all("SELECT s.*, w.status AS report_status,
+                                  COALESCE(successor.statement_id,CASE WHEN period_run.status<>'legacy' AND period_run.statement_id<>s.id THEN period_run.statement_id END) AS superseded_by
+                           FROM payout_statements s
+                           LEFT JOIN weekly_payout_runs w ON w.statement_id=s.id
+                           LEFT JOIN weekly_payout_runs period_run ON period_run.period_end=s.period_date
+                           LEFT JOIN weekly_payout_generations successor ON successor.source_statement_id=s.id
+                           ORDER BY s.period_date DESC, s.id DESC");
+$periodRun = $statement ? q_row("SELECT * FROM weekly_payout_runs WHERE period_end=?", [$statement['period_date']]) : null;
+$canRegenerate = $statement && !$statement['superseded_by'] && weekly_valid_period($statement['period_date'])
+    && (!$periodRun || $periodRun['status'] === 'legacy' || (int)$periodRun['statement_id'] === (int)$statement['id'])
+    && (!$periodRun || $periodRun['status'] !== 'in_process');
 if (get_str('download') !== '' && $runTs !== '') {
     $out = [];
     foreach ($runRows as $r) {
-        $out[] = [$r['request_no'], $r['username'], $r['full_name'], $r['mobile'],
+        $snapshot = $r['superseded_by'] ? 'SUPERSEDED - HISTORICAL'
+            : (!$r['weekly_statement_id'] ? 'LEGACY / MANUAL - VERIFY' : ($r['source_statement_id'] ? 'OUTSTANDING-ONLY REVISION' : 'CURRENT WEEKLY'));
+        $out[] = [$snapshot, $r['weekly_statement_id'], $r['superseded_by'], $r['request_no'], $r['username'], $r['full_name'], $r['mobile'],
                   $r['bank_name'], $r['bank_account_no'], $r['bank_ifsc'], $r['bank_holder'],
                   $r['amount'], $r['tds_amount'], $r['admin_charge'], $r['net_amount'],
                   payout_record_status($r)[0], $r['created_at'], $r['paid_at']];
     }
     output_csv('payout-report-' . date('Ymd', strtotime($runTs)) . '.csv',
-        ['Request No', 'User ID', 'Name', 'Mobile', 'Bank Name', 'Account No', 'IFSC', 'Account Holder',
+        ['Snapshot (not a payment instruction)', 'Weekly statement', 'Superseded by statement',
+         'Request No', 'User ID', 'Name', 'Mobile', 'Bank Name', 'Account No', 'IFSC', 'Account Holder',
          'Gross Amount', 'TDS', 'Admin Charge', 'Net Payable', 'Status', 'Generated On', 'Paid On'], payout_csv_rows($out));
 }
 
@@ -163,11 +193,14 @@ require __DIR__ . '/../includes/dash_header.php';
         The <b>Sunday → Saturday</b> week is generated automatically from Monday when an active superadmin logs in
         or refreshes a page (<?= e(APP_TIMEZONE) ?>). If no one visits on Monday, missed reports catch up on the next visit;
         no server cron is required. The button can also run a completed week manually from Sunday.
-        Reports include older unpaid eligible income through Saturday. Eligible members with verified KYC,
-        bank details and at least <?= money(get_plan()['payout_min']) ?> have funds <b>reserved, not deducted</b>.
-        Unavailable amounts carry forward. Mark a report In process or Paid from its statement. Paid deducts the gross once
-        and records the payment; <b>it does not send a bank transfer</b>. Sponsor, matching, placement first-match
-        and rank income qualify. Recorded TDS and admin charges use the rates at generation.
+        Only members whose ID was green or whose Self BV had reached <b>3,000 by Saturday 11:59:59 pm</b>
+        are included; manual activation alone does not qualify a red ID. A dated Self BV observation is required;
+        if the historical green threshold is unknown, only proven 3,000 Self BV qualifies. Unverified members are excluded,
+        not calculated, and earlier unpaid eligible income carries forward once they qualify.
+        Qualified members still need an active account, verified KYC, bank details and at least <?= money(get_plan()['payout_min']) ?>;
+        eligible funds are <b>reserved, not deducted</b>. Paid deducts the gross once and records payment;
+        <b>it does not send a bank transfer</b>. Sponsor, matching, placement first-match and rank income qualify.
+        Recorded TDS and admin charges use the rates at generation.
     </p>
     <form method="post" class="filter-form" data-confirm="Generate any due weekly reports? Eligible amounts will be reserved without debiting wallets.">
         <?= csrf_field() ?>
@@ -179,10 +212,15 @@ require __DIR__ . '/../includes/dash_header.php';
 <?php if ($statement): ?>
 <div class="card no-print" style="border:1px solid var(--line)">
     <div class="card-title">Report #<?= (int)$statement['id'] ?> status
-        <?php [$reportLabel, $reportStyle] = weekly_report_status($statement['report_status']); ?>
+        <?php [$reportLabel, $reportStyle] = $statement['superseded_by'] ? ['Superseded', 'secondary'] : weekly_report_status($statement['report_status']); ?>
         <?= badge($reportLabel, $reportStyle) ?>
     </div>
-    <?php if ($statement['report_status'] !== null): ?>
+    <?php if ($statement['superseded_by']): ?>
+        <p class="form-hint">This original snapshot is retained for audit and cannot be processed again. It was superseded by
+            <a href="payouts.php?statement=<?= (int)$statement['superseded_by'] ?>">statement #<?= (int)$statement['superseded_by'] ?></a><?php if ($statement['superseded_at']): ?>
+            on <?= e(dmy($statement['superseded_at'], true)) ?><?php endif; ?><?php if ($statement['superseded_by_admin']): ?> by superadmin #<?= (int)$statement['superseded_by_admin'] ?><?php endif; ?>.
+            Previously paid amounts remain paid; released reservations were never debited or refunded.</p>
+    <?php elseif ($statement['report_status'] !== null): ?>
     <p class="form-hint">Currently <?= (int)$statementCounts['paid'] ?> paid · <?= (int)$statementCounts['reserved'] ?> reserved ·
         <?= (int)$statementCounts['unpaid'] ?> unpaid/released. Recorded paid gross <?= money($statementCounts['paid_gross']) ?>
         and net <?= money($statementCounts['paid_net']) ?>. Members without a payout remain unpaid even when a batch is marked Paid.</p>
@@ -200,9 +238,11 @@ require __DIR__ . '/../includes/dash_header.php';
             <button class="btn btn-primary btn-sm" type="submit">Mark Report Paid</button>
         </form>
         <?php if ($statementCounts['reserved'] > 0): ?>
-        <form method="post" class="inline-form" data-confirm="Release ALL remaining reservations on this report without paying? Members remain unpaid, and their funds become available. Use this only when correcting the report or income.">
+        <form method="post" class="inline-form">
             <?= csrf_field() ?><input type="hidden" name="action" value="report_release"><input type="hidden" name="id" value="<?= (int)$statement['id'] ?>">
-            <button class="btn btn-danger btn-sm" type="submit">Release Reservations (Unpaid)</button>
+            <label style="display:block;margin:8px 0"><input type="checkbox" name="confirm_release" value="1" required>
+                I verified that no external transfer was made for these reservations.</label>
+            <button class="btn btn-danger btn-sm" type="submit" data-confirm="Release ALL remaining reservations without paying? Members remain unpaid, and their funds become available. Confirm that no external transfer was made first.">Release Reservations (Unpaid)</button>
         </form>
         <?php endif; ?>
     </div>
@@ -210,7 +250,36 @@ require __DIR__ . '/../includes/dash_header.php';
         <p class="form-hint">This batch is final and cannot debit the same reservation again. Marking paid did not initiate a bank transfer.</p>
     <?php endif; ?>
     <?php else: ?>
-        <p class="form-hint">Legacy report: requests were already debited when created and must be handled individually. Historical records are unchanged.</p>
+        <p class="form-hint">Legacy report: requests were already debited when created and are handled individually. Historical records are unchanged.</p>
+    <?php endif; ?>
+    <?php if ($statement['source_statement_id']): ?>
+        <?php $oldRun = json_decode((string)$statement['source_run_json'], true); ?>
+        <p class="form-hint">Outstanding-only revision of <a href="payouts.php?statement=<?= (int)$statement['source_statement_id'] ?>">statement #<?= (int)$statement['source_statement_id'] ?></a>
+            (previous status <?= e($statement['source_status']) ?>), generated by superadmin #<?= (int)$statement['generated_by'] ?>.
+            <?php if (is_array($oldRun) && !empty($oldRun['paid_at'])): ?>Original batch marked paid <?= e(dmy($oldRun['paid_at'], true)) ?> by superadmin #<?= (int)$oldRun['paid_by'] ?>.<?php endif; ?>
+            All prior paid and pending held requests are subtracted; the new totals are additional amounts, not a replay of the original payments.</p>
+    <?php endif; ?>
+    <?php if ($statement['threshold_source'] !== null): ?>
+        <p class="form-hint">Cutoff eligibility review: <?= (int)$statement['excluded_ineligible'] ?> member(s) did not qualify and
+            <?= (int)$statement['excluded_unverified'] ?> lacked sufficient dated evidence. Their income was not calculated for this statement.
+            Green threshold: <?= $statement['cutoff_threshold'] === null ? 'not verifiable' : e(bv($statement['cutoff_threshold'])) . ' BV' ?>
+            (<?= e($statement['threshold_source']) ?>). BV evidence for included members is shown below and in the CSV.</p>
+    <?php else: ?>
+        <p class="form-hint">This historical snapshot predates the cutoff-qualification audit. Regeneration applies the new filter without erasing it.</p>
+    <?php endif; ?>
+    <?php if ($canRegenerate): ?>
+        <form method="post">
+            <?= csrf_field() ?><input type="hidden" name="action" value="report_regenerate"><input type="hidden" name="id" value="<?= (int)$statement['id'] ?>">
+            <label style="display:block;margin:8px 0"><input type="checkbox" name="confirm_regenerate" value="1" required>
+                I reviewed this report and checked any external transfers before regenerating.</label>
+            <button class="btn btn-outline btn-sm" type="submit" data-confirm="Regenerate this week as a new outstanding-only statement? Unpaid reservations will be released and recalculated. Paid and legacy held requests stay intact and are subtracted. Check for any external transfer first. No wallet debit, refund or bank transfer occurs now.">Regenerate Statement</button>
+        </form>
+    <?php elseif (!$statement['superseded_by'] && !weekly_valid_period($statement['period_date'])): ?>
+        <p class="form-hint">This historical statement does not have a completed Saturday cutoff. It cannot be regenerated automatically; review its original date and payments with accounting instead of guessing a week.</p>
+    <?php elseif (!$statement['superseded_by'] && $periodRun && $periodRun['status'] === 'in_process' && (int)$periodRun['statement_id'] === (int)$statement['id']): ?>
+        <p class="form-hint">To regenerate an In Process report, first verify external transfers and mark it Paid or explicitly release its reservations.</p>
+    <?php elseif (!$statement['superseded_by'] && $periodRun && $periodRun['statement_id'] && (int)$periodRun['statement_id'] !== (int)$statement['id']): ?>
+        <p class="form-hint">The current statement for this week is <a href="payouts.php?statement=<?= (int)$periodRun['statement_id'] ?>">#<?= (int)$periodRun['statement_id'] ?></a>; regenerate that statement instead.</p>
     <?php endif; ?>
 </div>
 <style>
@@ -250,12 +319,17 @@ require __DIR__ . '/../includes/dash_header.php';
             &nbsp;·&nbsp; Generated: <b><?= dmy($statement['run_ts'], true) ?></b>
             &nbsp;·&nbsp; Statement #<?= (int)$statement['id'] ?>
         </div>
+        <?php if ($statement['superseded_by']): ?>
+            <div><b>HISTORICAL / SUPERSEDED by statement #<?= (int)$statement['superseded_by'] ?> — not a new payment instruction.</b></div>
+        <?php elseif ($statement['source_statement_id']): ?>
+            <div><b>OUTSTANDING-ONLY REVISION of #<?= (int)$statement['source_statement_id'] ?> — prior paid/held requests are excluded.</b></div>
+        <?php endif; ?>
     </div>
     <p class="form-hint no-print" style="margin-bottom:8px">Scroll horizontally to see all statement columns.</p>
     <div class="table-wrap" style="box-shadow:none">
         <table class="table">
             <tr>
-                <th>#</th><th>Member</th><th>Bank Details</th><th>KYC</th><th>Bank</th>
+                <th>#</th><th>Member</th><th>Bank Details</th><th>KYC</th><th>Bank</th><th>Cutoff qualification</th>
                 <th>Gross</th><th>TDS</th><th>Admin</th><th>Net Payable</th><th>Payout Status</th>
             </tr>
             <?php $i = 1; foreach ($statementRows as $r): ?>
@@ -265,6 +339,10 @@ require __DIR__ . '/../includes/dash_header.php';
                 <td><small><?= e($r['bank_name'] ?: '—') ?><br><?= e($r['bank_account_no'] ?: '—') ?><br><?= e($r['bank_ifsc'] ?: '—') ?></small></td>
                 <td><?= $r['kyc_status'] === 'verified' ? badge('Completed', 'success') : badge('Not completed', 'danger') ?></td>
                 <td><?= (int)$r['bank_ok'] ? badge('Completed', 'success') : badge('Not completed', 'danger') ?></td>
+                <td><small><?php if ($r['cutoff_qualification_rule']): ?>
+                    <?= e($r['cutoff_qualification_rule']) ?> · <?= e(bv($r['cutoff_self_bv'])) ?> BV<br>
+                    <?= e($r['cutoff_observation_source']) ?> · <?= e(dmy($r['cutoff_observed_at'], true)) ?>
+                    <?php else: ?>Not recorded in this historical snapshot<?php endif; ?></small></td>
                 <td><?= money($r['gross']) ?></td>
                 <td><?= money($r['tds']) ?></td>
                 <td><?= money($r['admin_charge']) ?></td>
@@ -279,7 +357,7 @@ require __DIR__ . '/../includes/dash_header.php';
             </tr>
             <?php endforeach; ?>
             <tr style="background:var(--soft,#f6f8f6)">
-                <th colspan="5">TOTAL (requests created at generation)</th>
+                <th colspan="6">TOTAL (requests created at generation)</th>
                 <th><?= money($statement['total_gross']) ?></th>
                 <th><?= money($statement['total_tds']) ?></th>
                 <th><?= money($statement['total_admin']) ?></th>
@@ -310,7 +388,7 @@ require __DIR__ . '/../includes/dash_header.php';
                 <td><b>#<?= (int)$st['id'] ?></b></td>
                 <td><?= payout_statement_week_label($st) ?></td>
                 <td><?= dmy($st['run_ts'], true) ?></td>
-                <td><?php [$label, $style] = weekly_report_status($st['report_status']); ?><?= badge($label, $style) ?></td>
+                <td><?php [$label, $style] = $st['superseded_by'] ? ['Superseded', 'secondary'] : weekly_report_status($st['report_status']); ?><?= badge($label, $style) ?></td>
                 <td><?= (int)$st['members_done'] + (int)$st['members_blocked'] ?></td>
                 <td><?= money($st['total_gross']) ?></td>
                 <td><b><?= money($st['total_net']) ?></b></td>
@@ -327,9 +405,10 @@ require __DIR__ . '/../includes/dash_header.php';
 <?php if ($runRows): ?>
 <div class="card" style="border:1.5px solid var(--accent)">
     <div class="card-title">
-        📄 Payout Report — <?= dmy($runTs, true) ?>
-        <span class="right"><a class="btn btn-outline btn-sm" href="payouts.php?download=1&run=<?= e(urlencode($runTs)) ?>">⬇ Download Bank Report (CSV)</a></span>
+        📄 Payout history by timestamp — <?= dmy($runTs, true) ?>
+        <span class="right"><a class="btn btn-outline btn-sm" href="payouts.php?download=1&run=<?= e(urlencode($runTs)) ?>">⬇ Download History (CSV)</a></span>
     </div>
+    <p class="form-hint">A timestamp can contain multiple revisions and historical requests. This is not a bank payment instruction; check the current statement, request status and any external transfers.</p>
     <div class="table-wrap" style="box-shadow:none">
         <table class="table table-dt">
             <thead>

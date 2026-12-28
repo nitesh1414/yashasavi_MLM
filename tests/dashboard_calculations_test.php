@@ -55,6 +55,9 @@ function calc_snapshot()
 [$c, $cCode] = calc_member('Right Child', $aCode, 'R');
 [$d, $dCode] = calc_member('Left Grandchild', $bCode, 'L');
 [$e, $eCode] = calc_member('Right Grandchild', $bCode, 'R');
+// The fixture clocks its order/BV events in the past, so its members must
+// also exist before those events for weekly cutoff qualification.
+q("UPDATE users SET created_at='2020-01-01 00:00:00' WHERE id IN (?,?,?,?,?)", [$a,$b,$c,$d,$e]);
 q('UPDATE ranks SET min_points=1 WHERE id=1');
 q('UPDATE award_rewards SET points=1 WHERE id=1');
 $GLOBALS['__commission_clock'] = date('Y-m-d H:i:s', strtotime('-21 days'));

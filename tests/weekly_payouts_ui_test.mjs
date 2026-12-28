@@ -1,0 +1,347 @@
+/*
+ * DESTRUCTIVE integration/UI rehearsal. Use a freshly seeded disposable
+ * yash_test_* DB and a separate loopback test site pointing at that DB.
+ * This drops four new tables to rehearse the upgrader, then creates financial
+ * fixtures and exercises payments. Never run against a real installation.
+ *
+ * YASH_TEST_DB=yash_test_weekly_ui YASH_TEST_ALLOW_WRITES=1 \
+ *   YASH_TEST_BASE_URL=http://127.0.0.1:8765 node tests/weekly_payouts_ui_test.mjs
+ * Requires mysql2, playwright-core, and Chromium/@sparticuz/chromium.
+ */
+import { randomBytes } from 'node:crypto';
+import mysql from 'mysql2/promise';
+import { chromium as playwright } from 'playwright-core';
+
+const name = process.env.YASH_TEST_DB || '';
+const base = (process.env.YASH_TEST_BASE_URL || '').replace(/\/$/, '');
+const url = base ? new URL(base) : null;
+if (!/^yash_test_[a-z0-9_]+$/.test(name) || process.env.YASH_TEST_ALLOW_WRITES !== '1'
+    || !url || !['http:', 'https:'].includes(url.protocol) || !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)
+    || url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
+  throw new Error('Refusing to run without a disposable yash_test_* DB, loopback site and YASH_TEST_ALLOW_WRITES=1.');
+}
+const db = await mysql.createConnection({ host: process.env.DB_HOST || '127.0.0.1', port: Number(process.env.DB_PORT || 3306),
+  user: process.env.DB_USER || 'root', password: process.env.DB_PASS || '', database: name, dateStrings: true });
+let browser, oldSiteName, markerInstalled = false, checks = 0;
+const marker = 'Weekly Payout Test ' + randomBytes(8).toString('hex');
+const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+async function rows(sql, args = []) { return (await db.query(sql, args))[0]; }
+async function one(sql, args = []) { return (await rows(sql, args))[0]; }
+async function value(sql, args = []) { return Object.values(await one(sql, args))[0]; }
+function check(ok, message) { if (!ok) throw new Error('FAIL: ' + message); checks++; console.log('PASS: ' + message); }
+async function financialState() {
+  return [await rows('SELECT * FROM users ORDER BY id'), await rows('SELECT * FROM commissions ORDER BY id'),
+    await rows('SELECT * FROM wallet_transactions ORDER BY id'), await rows('SELECT * FROM payouts ORDER BY id'),
+    await rows('SELECT * FROM payout_statements ORDER BY id'), await rows('SELECT * FROM payout_statement_rows ORDER BY id'),
+    await rows('SELECT * FROM weekly_payout_runs ORDER BY period_end'), await rows('SELECT * FROM weekly_payout_reservations ORDER BY payout_id')];
+}
+async function newContext(options = {}) {
+  const ctx = await browser.newContext({ serviceWorkers: 'block', ...options });
+  await ctx.route('**/*', route => new URL(route.request().url()).origin === url.origin ? route.continue() : route.abort());
+  return ctx;
+}
+async function login(page, path, field, user, password, destination) {
+  await page.goto(base + path);
+  await page.locator(`[name=${field}]`).fill(user);
+  await page.locator('[name=password]').fill(password);
+  await Promise.all([page.waitForURL('**/' + destination), page.locator('button[type=submit]').click()]);
+}
+async function postLoginWithoutFollowing(ctx) {
+  const response = await ctx.request.get(base + '/superadmin/login.php');
+  const html = await response.text();
+  const token = html.match(/name="_token" value="([^"]+)"/)?.[1];
+  if (!token) throw new Error('Superadmin login CSRF token not found.');
+  return ctx.request.post(base + '/superadmin/login.php', { form: { _token: token,
+    username: process.env.YASH_TEST_ADMIN || 'superadmin', password: process.env.YASH_TEST_ADMIN_PASSWORD || 'Super@123' }, maxRedirects: 0 });
+}
+async function clickAndNavigate(page, label) {
+  await Promise.all([page.waitForNavigation({ waitUntil: 'domcontentloaded' }), page.getByRole('button', { name: label, exact: true }).click()]);
+}
+function dateShift(date, days) { const d = new Date(date); d.setUTCDate(d.getUTCDate() + days); return d; }
+// The fixture uses the application's default Asia/Kolkata timezone, not the DB server timezone.
+const local = new Date(Date.now() + 330 * 60 * 1000);
+const date = new Date(Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate()));
+const daysBack = (date.getUTCDay() + 1) % 7 || 7;
+const saturday = dateShift(date, -daysBack);
+const day = d => d.toISOString().slice(0, 10);
+const sat = day(saturday), old = day(dateShift(saturday, -21)) + ' 12:00:00';
+const within = day(dateShift(saturday, -2)) + ' 12:00:00', after = day(dateShift(saturday, 1)) + ' 00:00:00';
+async function addIncome(id, amount, when) {
+  const [insert] = await db.query("INSERT INTO commissions (user_id,type,amount,bv,note,status,created_at) VALUES (?,'binary',?,0,'Weekly UI fixture','credited',?)", [id,amount,when]);
+  await db.query('UPDATE users SET wallet_balance=wallet_balance+?,total_earned=total_earned+? WHERE id=?', [amount,amount,id]);
+  const balance = await value('SELECT wallet_balance FROM users WHERE id=?', [id]);
+  await db.query("INSERT INTO wallet_transactions (user_id,type,amount,balance_after,ref_type,ref_id,note,created_at) VALUES (?,'credit',?,?,'commission',?,'Weekly UI fixture',?)", [id,amount,balance,insert.insertId,when]);
+}
+async function addMember(username, leg, selfBv) {
+  const [insert] = await db.query("INSERT INTO users (username,password,full_name,mobile,sponsor_id,placement_id,leg,path,depth,self_bv,is_active,activated_at,status,kyc_status,bank_name,bank_account_no,bank_ifsc,bank_holder,created_at) SELECT ?,password,?,'9876543210',1,1,?,'/',1,?,1,'2020-01-02 00:00:00','active','verified','Test Bank',?,'TEST0001',?,'2020-01-01 00:00:00' FROM users WHERE id=1",
+    [username,'Weekly ' + username,leg,selfBv,'123' + username,'Test Holder']);
+  const id = insert.insertId;
+  await db.query('UPDATE users SET path=? WHERE id=?', ['/1/' + id + '/',id]);
+  await db.query('INSERT INTO income_matching_state (user_id) VALUES (?)', [id]);
+  return id;
+}
+try {
+  const fresh = await one(`SELECT (SELECT COUNT(*) FROM users) users_n,(SELECT COUNT(*) FROM commissions) commissions_n,
+    (SELECT COUNT(*) FROM payouts) payouts_n,(SELECT COUNT(*) FROM payout_statements) statements_n,
+    (SELECT COUNT(*) FROM weekly_payout_runs) runs_n,(SELECT COUNT(*) FROM weekly_payout_generations) revisions_n`);
+  if (+fresh.users_n !== 1 || Object.entries(fresh).some(([k,v]) => k !== 'users_n' && +v !== 0)) {
+    throw new Error('This test requires a freshly seeded disposable database.');
+  }
+  oldSiteName = await value("SELECT svalue FROM settings WHERE skey='site_name'");
+  await db.query("UPDATE settings SET svalue=? WHERE skey='site_name'", [marker]); markerInstalled = true;
+  const options = process.env.YASH_TEST_CHROMIUM
+    ? { executablePath: process.env.YASH_TEST_CHROMIUM, args: ['--no-sandbox'] }
+    : { executablePath: await (await import('@sparticuz/chromium')).default.executablePath(),
+        args: (await import('@sparticuz/chromium')).default.args.filter(a => a !== '--single-process') };
+  browser = await playwright.launch({ ...options, headless: true });
+  const guest = await newContext(), superCtx = await newContext(), adminCtx = await newContext(), memberCtx = await newContext();
+  const gp = await guest.newPage(), sp = await superCtx.newPage(), ap = await adminCtx.newPage(), mp = await memberCtx.newPage();
+  const pageErrors = [];
+  for (const p of [gp,sp,ap,mp]) p.on('pageerror', error => pageErrors.push(error.message));
+  let confirmationDialogs = 0;
+  sp.on('dialog', dialog => { confirmationDialogs++; return dialog.accept(); });
+  const markerPage = await gp.goto(base + '/superadmin/login.php');
+  check(markerPage.status() === 200 && (await gp.locator('body').innerText()).includes(marker),
+    'site marker confirms that the loopback test site uses the selected disposable database');
+  const guestGet = await guest.request.get(base + '/superadmin/payouts.php', { maxRedirects: 0 });
+  const guestPost = await guest.request.post(base + '/superadmin/payouts.php', { form: { action: 'report_regenerate', id: '1', confirm_regenerate: '1' }, maxRedirects: 0 });
+  check(guestGet.status() === 302 && guestPost.status() === 302 && +(await value('SELECT COUNT(*) FROM payouts')) === 0,
+    'guest GET and forged regeneration POST are rejected without a payout');
+
+  // Rehearse a populated previous release, including an already-debited
+  // legacy weekly hold, before entering any panel GET.
+  const heldMember = await addMember('UPGRADEHELD','L',0);
+  await addIncome(heldMember,1000,old);
+  const [heldInsert] = await db.query(`INSERT INTO payouts
+    (user_id,request_no,amount,tds_amount,admin_charge,net_amount,status,bank_name,bank_account_no,bank_ifsc,bank_holder,created_at)
+    VALUES (?,'UPGRADE-HELD',600,30,30,540,'pending','Test Bank','123UPGRADEHELD','TEST0001','Test Holder',?)`,[heldMember,old]);
+  const heldPayout = heldInsert.insertId;
+  await db.query('UPDATE users SET wallet_balance=wallet_balance-600 WHERE id=?',[heldMember]);
+  await db.query(`INSERT INTO wallet_transactions (user_id,type,amount,balance_after,ref_type,ref_id,note,created_at)
+    VALUES (?,'debit',600,400,'payout',?,'Legacy upgrade fixture',?)`,[heldMember,heldPayout,old]);
+  const legacySat = day(dateShift(saturday,-7));
+  const [heldStatement] = await db.query(`INSERT INTO payout_statements
+    (run_ts,period_date,total_gross,total_tds,total_admin,total_net,members_done,members_blocked,created_at)
+    VALUES (?,?,600,30,30,540,1,0,?)`,[old,legacySat,old]);
+  await db.query(`INSERT INTO payout_statement_rows (statement_id,user_id,username,full_name,mobile,gross,payout_done,payout_id)
+    VALUES (?,?,'UPGRADEHELD','Legacy hold','9876543210',600,1,?)`,[heldStatement.insertId,heldMember,heldPayout]);
+  // A missing legacy timestamp must become a prospective observation only.
+  await db.query('UPDATE plan_settings SET updated_at=NULL WHERE id=1');
+  const beforeUpgrade = await financialState();
+  for (const table of ['weekly_payout_qualifications','weekly_payout_generations','weekly_payout_plan_history','weekly_payout_bv_baselines']) {
+    await db.query('DROP TABLE `' + table + '`');
+  }
+  const loginResult = await postLoginWithoutFollowing(superCtx);
+  check(loginResult.status() === 302, 'superadmin can authenticate without triggering a panel GET during maintenance');
+  await sp.goto(base + '/install/upgrade.php');
+  check((await sp.locator('body').innerText()).includes('older database schema'), 'upgrade page detects the missing evidence and revision storage');
+  await clickAndNavigate(sp, 'Run Upgrade');
+  check((await sp.locator('body').innerText()).includes('Upgrade complete!'), 'upgrade creates the four new tables and captures a prospective baseline');
+  const tableCount = await value("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND ENGINE='InnoDB' AND TABLE_NAME IN ('weekly_payout_bv_baselines','weekly_payout_plan_history','weekly_payout_generations','weekly_payout_qualifications')");
+  check(+tableCount === 4 && equal(await financialState(), beforeUpgrade), 'migration preserves existing users, statements, payouts and ledgers');
+  const baseline = await one('SELECT * FROM weekly_payout_bv_baselines WHERE user_id=1');
+  check(baseline && +baseline.self_bv === 0 && baseline.observed_at > sat + ' 23:59:59', 'upgrade baseline is timestamped now, not backdated to the earlier cutoff');
+  const planBaseline = await one('SELECT * FROM weekly_payout_plan_history');
+  check(planBaseline && +planBaseline.activation_bv === 3000 && planBaseline.effective_at === planBaseline.recorded_at
+      && planBaseline.effective_at > sat + ' 23:59:59' && +planBaseline.admin_id === 1,
+    'upgrade observes an undated green threshold prospectively and records the superadmin');
+  await sp.goto(base + '/install/upgrade.php');
+  await clickAndNavigate(sp, 'Run Upgrade');
+  check(+(await value('SELECT COUNT(*) FROM weekly_payout_bv_baselines WHERE user_id=1')) === 1
+      && equal(await one('SELECT * FROM weekly_payout_plan_history'),planBaseline), 'rerunning upgrade does not duplicate or backdate the observations');
+
+  // Historic qualification and income fixtures, entirely in the test DB.
+  await db.query("UPDATE plan_settings SET updated_at='2020-01-01 00:00:00' WHERE id=1");
+  await db.query("UPDATE users SET created_at='2020-01-01 00:00:00',self_bv=3000,kyc_status='verified',bank_name='Test Bank',bank_account_no='123456',bank_ifsc='TEST0001',bank_holder='Root Holder' WHERE id=1");
+  await db.query("INSERT INTO bv_logs (user_id,kind,bv,balance_after,note,created_at) VALUES (1,'self',3000,3000,'Dated UI evidence','2020-01-02 00:00:00')");
+  const red = await addMember('YSH100002','L',1000), late = await addMember('YSH100003','R',3000);
+  await db.query("INSERT INTO bv_logs (user_id,kind,bv,balance_after,note,created_at) VALUES (?,'self',1000,1000,'Manual red evidence',?), (?,'self',1000,1000,'Before cutoff',?), (?,'self',2000,3000,'After cutoff',?)",
+    [red,within,late,within,late,after]);
+  await addIncome(1,1000,old); await addIncome(red,800,old); await addIncome(late,800,old);
+  await login(ap, '/admin/login.php', 'username', process.env.YASH_TEST_CMS_ADMIN || 'admin', process.env.YASH_TEST_CMS_ADMIN_PASSWORD || 'Admin@123', 'admin/index.php');
+  await login(mp, '/login.php', 'login', process.env.YASH_TEST_MEMBER || 'YSH100001', process.env.YASH_TEST_MEMBER_PASSWORD || 'User@123', 'user/index.php');
+  for (const [ctx,role] of [[adminCtx,'CMS admin'],[memberCtx,'member']]) {
+    const get = await ctx.request.get(base + '/superadmin/payouts.php', { maxRedirects: 0 });
+    const post = await ctx.request.post(base + '/superadmin/payouts.php', { form: { action:'report_regenerate', id:'1', confirm_regenerate:'1' }, maxRedirects: 0 });
+    check(get.status() === 302 && post.status() === 302 && +(await value('SELECT COUNT(*) FROM payouts')) === 1,
+      role + ' cannot access or regenerate a superadmin statement');
+  }
+  await sp.goto(base + '/superadmin/payouts.php');
+  const heldToken = await sp.locator('input[name=_token]').first().inputValue();
+  const heldPay = await superCtx.request.post(base + '/superadmin/payouts.php', { form: { action:'paid', id:String(heldPayout), _token:heldToken }, maxRedirects:0 });
+  check(heldPay.status() === 302 && await value('SELECT status FROM payouts WHERE id=?',[heldPayout]) === 'pending'
+      && +(await value('SELECT wallet_balance FROM users WHERE id=?',[heldMember])) === 400,
+    'an unverified legacy weekly hold cannot be paid or debited again after upgrade');
+  await sp.reload();
+  await clickAndNavigate(sp, '📅 Run Due Reports');
+  const run = await one('SELECT * FROM weekly_payout_runs WHERE period_end=?', [sat]);
+  check(run && run.statement_id, 'the superadmin can generate the latest completed Saturday');
+  const original = +run.statement_id;
+  await sp.goto(base + '/superadmin/payouts.php?statement=' + original);
+  const reportText = await sp.locator('#payoutStatement').innerText();
+  check(reportText.includes('YSH100001') && !reportText.includes('YSH100002') && !reportText.includes('YSH100003'),
+    'statement contains the qualified member, not manual-red or post-cutoff qualifiers');
+  check((await sp.locator('body').innerText()).includes('manual activation alone') && reportText.includes('3000-self-bv'),
+    'payout screen explains the rule and shows retained cutoff evidence');
+  check(+(await value("SELECT COUNT(*) FROM weekly_payout_reservations WHERE statement_id=? AND status='reserved'", [original])) === 1
+      && +(await value('SELECT wallet_balance FROM users WHERE id=1')) === 1000
+      && +(await value('SELECT COUNT(*) FROM payouts WHERE user_id IN (?,?)', [red,late])) === 0,
+    'generation reserves only the qualified member without debiting wallets');
+  const form = sp.locator('form').filter({ has: sp.locator('input[value=report_regenerate]') });
+  const token = await form.locator('input[name=_token]').inputValue();
+  const badCsrf = await superCtx.request.post(base + '/superadmin/payouts.php', { form: { action:'report_regenerate', id:String(original), confirm_regenerate:'1', _token:'invalid' }, maxRedirects: 0 });
+  check([403,419].includes(badCsrf.status()) && +(await value('SELECT COUNT(*) FROM payout_statements WHERE period_date=?',[sat])) === 1,
+    'invalid CSRF cannot regenerate or release a reservation');
+  const noConfirm = await superCtx.request.post(base + '/superadmin/payouts.php', { form: { action:'report_regenerate', id:String(original), _token:token }, maxRedirects: 0 });
+  check(noConfirm.status() === 302 && +(await value('SELECT COUNT(*) FROM payout_statements WHERE period_date=?',[sat])) === 1,
+    'a valid-CSRF request still needs explicit regeneration acknowledgement');
+  await sp.reload();
+  const beforeConfirm = confirmationDialogs;
+  await sp.locator('input[name=confirm_regenerate]').check();
+  check(confirmationDialogs === beforeConfirm, 'checking the acknowledgement does not trigger a premature confirmation dialog');
+  await clickAndNavigate(sp, 'Regenerate Statement');
+  const second = Number(new URL(sp.url()).searchParams.get('statement'));
+  check(confirmationDialogs === beforeConfirm + 1, 'the actual regeneration submission requests confirmation');
+  check(second > original && (await sp.locator('body').innerText()).includes('Outstanding-only revision'), 'unpaid regeneration opens a clearly labelled new revision');
+  check(+(await value("SELECT COUNT(*) FROM weekly_payout_reservations WHERE statement_id=? AND status='released'",[original])) === 1
+      && +(await value("SELECT COUNT(*) FROM weekly_payout_reservations WHERE statement_id=? AND status='reserved'",[second])) === 1
+      && +(await value("SELECT COUNT(*) FROM wallet_transactions WHERE user_id=1 AND ref_type IN ('payout','refund')")) === 0,
+    'old reservation is released and replaced without a debit or refund');
+  await clickAndNavigate(sp, 'Mark In Process');
+  check(await sp.getByRole('button', { name:'Regenerate Statement', exact:true }).count() === 0
+      && (await sp.locator('body').innerText()).includes('first verify external transfers'), 'In Process UI blocks regeneration until external payments are checked');
+  const inProcessToken = await sp.locator('input[name=_token]').first().inputValue();
+  await superCtx.request.post(base + '/superadmin/payouts.php', { form: { action:'report_regenerate', id:String(second), confirm_regenerate:'1', _token:inProcessToken }, maxRedirects: 0 });
+  check(+(await value('SELECT COUNT(*) FROM payout_statements WHERE period_date=?',[sat])) === 2, 'forged in-process regeneration is blocked by the server');
+  const unconfirmedRelease = await superCtx.request.post(base + '/superadmin/payouts.php', { form: { action:'report_release', id:String(second), _token:inProcessToken }, maxRedirects: 0 });
+  check(unconfirmedRelease.status() === 302 && +(await value("SELECT COUNT(*) FROM weekly_payout_reservations WHERE statement_id=? AND status='reserved'",[second])) === 1
+      && await value('SELECT status FROM weekly_payout_runs WHERE statement_id=?',[second]) === 'in_process',
+    'a release without explicit external-transfer acknowledgement leaves an In Process reservation intact');
+  await sp.reload();
+  await clickAndNavigate(sp, 'Mark Report Paid');
+  const paidId = await value("SELECT payout_id FROM weekly_payout_reservations WHERE statement_id=? AND status='paid'",[second]);
+  const paidBefore = await one('SELECT * FROM payouts WHERE id=?',[paidId]);
+  check(paidId && +(await value('SELECT wallet_balance FROM users WHERE id=1')) === 0
+      && +(await value("SELECT COUNT(*) FROM wallet_transactions WHERE user_id=1 AND ref_type='payout' AND type='debit'")) === 1,
+    'Paid settles the one qualified reservation exactly once');
+  check(await sp.getByRole('button', { name:'Regenerate Statement', exact:true }).count() === 1, 'a paid statement still offers regeneration');
+  await addIncome(1,700,old); // simulate subsequently recorded old income in this disposable fixture
+  await sp.locator('input[name=confirm_regenerate]').check();
+  await clickAndNavigate(sp, 'Regenerate Statement');
+  const third = Number(new URL(sp.url()).searchParams.get('statement'));
+  check(third > second && equal(await one('SELECT * FROM payouts WHERE id=?',[paidId]), paidBefore), 'paid regeneration preserves the complete original payment record');
+  check(+(await value("SELECT amount FROM weekly_payout_reservations WHERE statement_id=? AND status='reserved'",[third])) === 700
+      && +(await value('SELECT wallet_balance FROM users WHERE id=1')) === 700,
+    'paid regeneration reserves only additional unpaid cutoff income');
+  const csv = await superCtx.request.get(base + '/superadmin/payouts.php?statement=' + third + '&download=1');
+  const csvText = await csv.text();
+  check(csv.status() === 200 && csvText.includes('OUTSTANDING-ONLY REVISION') && csvText.includes('Self BV at cutoff')
+      && csvText.includes('YSH100001') && !csvText.includes('YSH100002') && !csvText.includes('YSH100003'),
+    'CSV identifies the revision and exports qualification evidence without red or late members');
+  for (const width of [390,320]) {
+    await sp.setViewportSize({ width, height: 844 });
+    const fits = await sp.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
+    check(await sp.getByRole('button',{name:'Mark Report Paid',exact:true}).isVisible()
+        && await sp.locator('#payoutStatement').isVisible() && fits,
+      width + 'px revision controls and statement fit the phone viewport');
+  }
+  await clickAndNavigate(sp, 'Mark Report Paid');
+  check(+(await value('SELECT total_withdrawn FROM users WHERE id=1')) === 1700
+      && +(await value("SELECT COUNT(*) FROM wallet_transactions WHERE user_id=1 AND ref_type='payout' AND type='debit'")) === 2,
+    'paying the new revision records only the additional 700 once');
+  const stale = await superCtx.request.post(base + '/superadmin/payouts.php', { form: { action:'report_regenerate', id:String(second), confirm_regenerate:'1', _token:token }, maxRedirects: 0 });
+  check(stale.status() === 302 && +(await value('SELECT COUNT(*) FROM payout_statements WHERE period_date=?',[sat])) === 3,
+    'a stale duplicate submission cannot generate another revision');
+  await sp.goto(base + '/superadmin/payouts.php?statement=' + second);
+  check((await sp.locator('body').innerText()).includes('Superseded') && (await sp.locator('#payoutStatement').innerText()).includes('HISTORICAL / SUPERSEDED'),
+    'the original paid statement remains accessible and is marked superseded even when printed');
+  const oldCsv = await (await superCtx.request.get(base + '/superadmin/payouts.php?statement=' + second + '&download=1')).text();
+  check(oldCsv.includes('SUPERSEDED - HISTORICAL'), 'historical CSV cannot be mistaken for a current payment instruction');
+  const oldRunTime = await value('SELECT run_ts FROM payout_statements WHERE id=?',[second]);
+  const runCsv = await (await superCtx.request.get(base + '/superadmin/payouts.php?run=' + encodeURIComponent(oldRunTime) + '&download=1')).text();
+  check(runCsv.includes('not a payment instruction') && runCsv.includes('SUPERSEDED - HISTORICAL'),
+    'timestamp-based exports identify superseded requests and warn that they are not bank instructions');
+  await mp.goto(base + '/user/payout-balance.php');
+  check((await mp.locator('#weekly-statements').innerText()).includes('Historical / superseded'), 'member history labels prior revisions without hiding their payments');
+  await mp.goto(base + '/user/receipt.php?statement=' + second);
+  check((await mp.locator('#receipt').innerText()).includes('Historical / superseded') && (await mp.locator('#receipt').innerText()).includes('Paid'),
+    'member receipt retains the original payment and labels the old snapshot');
+  // Simulate a second pre-existing legacy snapshot for the same Saturday;
+  // it is historical even though it was not the direct regeneration source.
+  const [otherInsert] = await db.query(`INSERT INTO payout_statements
+    (run_ts,period_date,total_gross,total_tds,total_admin,total_net,members_done,members_blocked,created_at)
+    VALUES (NOW(),?,0,0,0,0,0,1,NOW())`,[sat]);
+  const otherLegacy = otherInsert.insertId;
+  await db.query(`INSERT INTO payout_statement_rows (statement_id,user_id,username,full_name,mobile,gross,payout_done,reason)
+    VALUES (?,1,'YSH100001','Legacy duplicate','9876543210',100,0,'No payout created')`,[otherLegacy]);
+  await sp.goto(base + '/superadmin/payouts.php?statement=' + otherLegacy);
+  const otherCsv = await (await superCtx.request.get(base + '/superadmin/payouts.php?statement=' + otherLegacy + '&download=1')).text();
+  check((await sp.locator('#payoutStatement').innerText()).includes('HISTORICAL / SUPERSEDED') && otherCsv.includes('SUPERSEDED - HISTORICAL'),
+    'another legacy snapshot for the same week is historical in both the screen and CSV');
+  const [ambiguous] = await db.query(`INSERT INTO payout_statements
+    (run_ts,period_date,total_gross,total_tds,total_admin,total_net,members_done,members_blocked,created_at)
+    VALUES (NOW(),?,0,0,0,0,0,0,NOW())`,[day(dateShift(saturday,-5))]);
+  await sp.goto(base + '/superadmin/payouts.php?statement=' + ambiguous.insertId);
+  check((await sp.locator('body').innerText()).includes('does not have a completed Saturday cutoff')
+      && (await sp.locator('#payoutStatement').innerText()).includes('not a Saturday')
+      && await sp.getByRole('button',{name:'Regenerate Statement',exact:true}).count() === 0,
+    'an arbitrary legacy cutoff is clearly labelled and cannot be silently regenerated as a Saturday');
+  await mp.goto(base + '/user/receipt.php?statement=' + otherLegacy);
+  check((await mp.locator('#receipt').innerText()).includes('Historical / superseded'), 'member receipt also marks the other legacy snapshot historical');
+  const redCtx = await newContext(), redPage = await redCtx.newPage();
+  await login(redPage, '/login.php', 'login', 'YSH100002', process.env.YASH_TEST_MEMBER_PASSWORD || 'User@123', 'user/index.php');
+  const foreign = await redCtx.request.get(base + '/user/receipt.php?statement=' + third, { maxRedirects: 0 });
+  check(foreign.status() === 302 && !(await foreign.text()).includes('Root Holder'), 'an excluded member cannot access another member’s receipt');
+  const noJsCtx = await newContext({ javaScriptEnabled:false, viewport:{width:390,height:844} });
+  const noJsLogin = await postLoginWithoutFollowing(noJsCtx);
+  const noJs = await noJsCtx.newPage(); await noJs.goto(base + '/superadmin/payouts.php?statement=' + third);
+  check(noJsLogin.status() === 302 && await noJs.locator('input[name=confirm_regenerate]').count() === 1
+      && await noJs.getByRole('button',{name:'Regenerate Statement',exact:true}).count() === 1,
+    'regeneration acknowledgement and submit control are available without JavaScript');
+  await noJs.locator('input[name=confirm_regenerate]').check();
+  await clickAndNavigate(noJs, 'Regenerate Statement');
+  const noJsRevision = Number(new URL(noJs.url()).searchParams.get('statement'));
+  check(noJsRevision > third && +(await value('SELECT COUNT(*) FROM weekly_payout_reservations WHERE statement_id=?',[noJsRevision])) === 0
+      && +(await value('SELECT total_withdrawn FROM users WHERE id=1')) === 1700,
+    'confirmed no-JavaScript regeneration works without duplicating paid income');
+  await addIncome(1,600,old);
+  await noJs.locator('input[name=confirm_regenerate]').check();
+  await clickAndNavigate(noJs, 'Regenerate Statement');
+  const releaseRevision = Number(new URL(noJs.url()).searchParams.get('statement'));
+  await clickAndNavigate(noJs, 'Mark In Process');
+  await noJs.locator('input[name=confirm_release]').check();
+  await clickAndNavigate(noJs, 'Release Reservations (Unpaid)');
+  check(+(await value("SELECT COUNT(*) FROM weekly_payout_reservations WHERE statement_id=? AND status='released'",[releaseRevision])) === 1
+      && +(await value('SELECT wallet_balance FROM users WHERE id=1')) === 600
+      && +(await value("SELECT COUNT(*) FROM wallet_transactions WHERE user_id=1 AND ref_type='refund'")) === 0
+      && equal(await one('SELECT * FROM payouts WHERE id=?',[paidId]),paidBefore),
+    'acknowledged no-JavaScript release leaves paid history intact and creates no debit or refund');
+  const beforePlan = await financialState();
+  await sp.goto(base + '/superadmin/plan.php');
+  await sp.locator('input[name=activation_bv]').fill('4500');
+  await clickAndNavigate(sp, '💾 Save Plan Settings');
+  const history = await rows('SELECT * FROM weekly_payout_plan_history ORDER BY effective_at,id');
+  check(history.length === 2 && +history[0].activation_bv === 3000 && +history[1].activation_bv === 4500,
+    'plan save records the previous and new green thresholds with effective timestamps');
+  check(equal(await financialState(),beforePlan), 'saving the plan and its threshold history does not recalculate or rewrite financial records');
+  // In this disposable DB only, simulate an older broken install with no
+  // plan row/history and verify the upgrader uses APP_TIMEZONE to create it.
+  const beforeMissingPlanUpgrade = await financialState();
+  await db.query('DELETE FROM weekly_payout_plan_history');
+  await db.query('DELETE FROM plan_settings WHERE id=1');
+  await sp.goto(base + '/install/upgrade.php');
+  await clickAndNavigate(sp, 'Run Upgrade');
+  const createdPlan = await one('SELECT * FROM plan_settings WHERE id=1');
+  const createdHistory = await one('SELECT * FROM weekly_payout_plan_history');
+  const appClock = createdPlan ? Date.parse(createdPlan.updated_at.replace(' ','T') + 'Z') : NaN;
+  check(createdPlan && createdHistory && +createdPlan.activation_bv === 3000 && createdHistory.effective_at === createdPlan.updated_at
+      && Math.abs(appClock - (Date.now() + 330 * 60 * 1000)) < 60000,
+    'upgrade creates a missing plan and its evidence using the application clock, not the DB timezone');
+  check(equal(await financialState(),beforeMissingPlanUpgrade), 'repairing a missing plan does not alter existing payments or ledgers');
+  check(pageErrors.length === 0, 'tested pages produce no JavaScript errors');
+  console.log(`OK: weekly payout UI/security/upgrade (${checks} checks)`);
+} finally {
+  if (browser) await browser.close();
+  if (markerInstalled) await db.query("UPDATE settings SET svalue=? WHERE skey='site_name'", [oldSiteName]);
+  await db.end();
+}

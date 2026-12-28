@@ -12,10 +12,12 @@ if (!$st) {
 /* own statement row only */
 $mine = q_row(
     "SELECT r.*, p.status AS payout_status, p.paid_at AS payout_paid_at, p.reject_reason AS payout_reason,
-            w.status AS report_status, wr.status AS reservation_status
+            COALESCE(w.status,CASE WHEN successor.source_status IN ('unpaid','in_process','paid') THEN successor.source_status END) AS report_status,
+            wr.status AS reservation_status
      FROM payout_statement_rows r
      LEFT JOIN payouts p ON p.id = r.payout_id AND p.user_id = r.user_id
      LEFT JOIN weekly_payout_runs w ON w.statement_id=r.statement_id
+     LEFT JOIN weekly_payout_generations successor ON successor.source_statement_id=r.statement_id
      LEFT JOIN weekly_payout_reservations wr ON wr.payout_id=r.payout_id AND wr.user_id=r.user_id AND wr.statement_id=r.statement_id
      WHERE r.statement_id = ? AND r.user_id = ?",
     [$st['id'], $u['id']]
@@ -56,6 +58,11 @@ require __DIR__ . '/../includes/dash_header.php';
             &nbsp;·&nbsp; Statement #<?= (int)$st['id'] ?>
             &nbsp;·&nbsp; Receipt of: <b><?= e($u['username']) ?></b>
         </div>
+        <?php if ($st['superseded_by']): ?>
+            <div><b>Historical / superseded statement. Your original payout status remains shown below.</b></div>
+        <?php elseif ($st['source_statement_id']): ?>
+            <div><b>Outstanding-only revision; earlier paid or held requests are not paid again.</b></div>
+        <?php endif; ?>
     </div>
 
     <table class="kv-table" style="width:100%;margin-bottom:16px">

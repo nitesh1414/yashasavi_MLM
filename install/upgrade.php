@@ -21,7 +21,7 @@ require_once dirname(__DIR__) . '/includes/init.php';
 require_once __DIR__ . '/seed.php';   /* defines seed_database() + install_schema() — no side effects */
 require_once dirname(__DIR__) . '/includes/reward_delivery_upgrade.php';
 
-require_superadmin();
+$upgrader = require_superadmin();
 
 $D = seed_data();
 $pdo = db();
@@ -139,8 +139,9 @@ function ug_needs_upgrade($pdo)
         return true;
     }
     foreach (['income_matching_state', 'income_sponsor_events', 'income_rank_events', 'income_recalc_runs', 'income_recalc_entries',
-              'weekly_payout_runs', 'weekly_payout_reservations', 'dashboard_milestones',
-              'reward_delivery_events', 'reward_delivery_status'] as $table) {
+              'weekly_payout_runs', 'weekly_payout_reservations', 'weekly_payout_bv_baselines',
+              'weekly_payout_plan_history', 'weekly_payout_generations', 'weekly_payout_qualifications',
+              'dashboard_milestones', 'reward_delivery_events', 'reward_delivery_status'] as $table) {
         if (!ug_table_exists($table)) { return true; }
     }
     if (reward_delivery_1858_needs_upgrade()) { return true; }
@@ -258,18 +259,27 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                binary_value, level_depth, daily_cap, monthly_cap, carry_forward, matching_requires_active,
                level_requires_active, sponsor_matching_percent, point_bv, car_fund_points, car_fund_amount,
                tds_percent, admin_charge_percent, payout_min, updated_at)
-               VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())",
+               VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
               [$plan['activation_bv'], $plan['sponsor_percent'], $plan['pair_unit_bv'], $plan['binary_type'],
                $plan['binary_value'], $plan['level_depth'], $plan['daily_cap'], $plan['monthly_cap'],
                $plan['carry_forward'], $plan['matching_requires_active'], $plan['level_requires_active'],
                $plan['sponsor_matching_percent'], $plan['point_bv'], $plan['car_fund_points'],
-               $plan['car_fund_amount'], $plan['tds_percent'], $plan['admin_charge_percent'], $plan['payout_min']]);
+               $plan['car_fund_amount'], $plan['tds_percent'], $plan['admin_charge_percent'], $plan['payout_min'], now()]);
             $log[] = 'Created MLM plan settings with the official plan values.';
         } else {
             // An existing zero/default may be an intentional business choice.
             // Never rewrite configured rates or thresholds during an upgrade.
             $log[] = 'Existing MLM plan settings preserved.';
         }
+
+        // The BV observation is prospective, not proof of any earlier week.
+        // A missing plan timestamp is also observed prospectively. This must
+        // run after creating a missing plan and with old writers stopped.
+        $evidence = weekly_capture_initial_evidence($upgrader['id']);
+        $log[] = 'Recorded ' . (int)$evidence['users'] . ' current Self BV observation(s) and '
+            . ($evidence['plan_captured'] ? 'the saved green threshold' : 'kept existing threshold history')
+            . ' at ' . htmlspecialchars($evidence['observed_at']) . ' (' . htmlspecialchars(APP_TIMEZONE)
+            . '). Earlier Self BV qualification was not inferred.';
 
         /* plan levels */
         foreach ([1, 2, 3, 4, 5, 6, 7, 8, 9, 10] as $ln) {

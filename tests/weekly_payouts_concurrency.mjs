@@ -37,7 +37,8 @@ function check(condition, message) {
 }
 async function reset() {
   await run(`require ${quote(root + '/install/seed.php')}; seed_database(true);
-    q("UPDATE users SET kyc_status='verified',bank_name='Race Bank',bank_account_no='123456',bank_ifsc='TEST0001' WHERE id=1");
+    q("UPDATE users SET created_at='2020-01-01 00:00:00',self_bv=3000,kyc_status='verified',bank_name='Race Bank',bank_account_no='123456',bank_ifsc='TEST0001' WHERE id=1");
+    q("INSERT INTO bv_logs (user_id,kind,bv,balance_after,note,created_at) VALUES (1,'self',3000,3000,'Dated concurrency fixture','2020-01-02 00:00:00')");
     $GLOBALS['__commission_clock']=date('Y-m-d H:i:s', strtotime('-21 days'));
     db_tx(function(){income_rules_ready(true); add_commission(1,null,'binary',1000,0,null,'Old test income');});
     unset($GLOBALS['__commission_clock']);`);
@@ -258,6 +259,56 @@ try {
   s = await state();
   check(reviewFirst.wasBlocked && s.kyc_status === 'pending',
     'an upload following a concurrent admin verification returns KYC to pending');
+  await reset();
+  const original = await json('generate_payout_report()');
+  const originalId = original[2].statement_id;
+  const revisions = await Promise.all(Array.from({ length: 4 }, () => json(`regenerate_weekly_payout_report(${originalId},1)`)));
+  s = await state();
+  check(revisions.filter(x => x[0]).length === 1 && +s.statements === 2 && +s.payouts === 2
+      && +s.rejected === 1 && +s.reserved === 1000 && +s.wallet_balance === 1000 && +s.payout_debits === 0 && +s.refunds === 0,
+    'simultaneous regeneration of one source creates one revision and one replacement reservation');
+  const revisionId = revisions.find(x => x[0])[2].statement_id;
+  const oldVsNew = await Promise.all([
+    json(`process_weekly_payout_report(${originalId},'paid',1)`),
+    json(`process_weekly_payout_report(${revisionId},'paid',1)`)
+  ]);
+  s = await state();
+  check(!oldVsNew[0][0] && oldVsNew[1][0] && +s.paid === 1 && +s.payout_debits === 1 && +s.wallet_balance === 0,
+    'a superseded statement cannot race its replacement into a second payment');
+
+  await reset();
+  const paidRaceSource = await json('generate_payout_report()');
+  const paidRaceId = paidRaceSource[2].statement_id;
+  const [regenRace, paymentRace] = await Promise.all([
+    json(`regenerate_weekly_payout_report(${paidRaceId},1)`),
+    json(`process_weekly_payout_report(${paidRaceId},'paid',1)`)
+  ]);
+  s = await state();
+  check(regenRace[0] && +s.statements === 2 && +s.payout_debits <= 1 && +s.refunds === 0
+      && ((paymentRace[0] && +s.paid === 1 && +s.reserved === 0 && +s.wallet_balance === 0)
+        || (!paymentRace[0] && +s.paid === 0 && +s.reserved === 1000 && +s.wallet_balance === 1000)),
+    'concurrent Paid and regeneration serialize into either the original payment or one unpaid replacement');
+
+  await reset();
+  const regenKycSource = await json('generate_payout_report()');
+  const regenKyc = await concurrentWithHeldTransaction(
+    `require ${quote(root + '/includes/kyc.php')}; kyc_replace_documents(1,'kyc/new.png',null);`,
+    `regenerate_weekly_payout_report(${regenKycSource[2].statement_id},1)`);
+  s = await state();
+  check(regenKyc.wasBlocked && regenKyc.result[0] && regenKyc.result[2].blocked === 1
+      && +s.reserved === 0 && +s.wallet_balance === 1000 && +s.refunds === 0 && +s.payout_debits === 0,
+    'regeneration waits for a KYC edit and releases the old hold without reserving an unverified replacement');
+
+  await reset();
+  const spendSource = await json('generate_payout_report()');
+  const [replace, spend] = await Promise.all([
+    json(`regenerate_weekly_payout_report(${spendSource[2].statement_id},1)`),
+    json("debit_wallet(1,1000,'purchase',null,'Concurrent regeneration purchase')")
+  ]);
+  s = await state();
+  check(replace[0] && spend === null && +s.reserved === 1000 && +s.wallet_balance === 1000,
+    'atomic regeneration never exposes a gap in which another operation can spend the reservation');
+
   console.log(`OK: ${checks} concurrent scenarios`);
 } catch (err) {
   console.error(err.stack || err);

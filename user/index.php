@@ -26,11 +26,15 @@ $unmatchedRight = $matchingState ? max(0, round((float)$u['right_bv'] - (float)$
 $announcements = q_all("SELECT * FROM announcements WHERE status='active' ORDER BY created_at DESC LIMIT 3");
 $latestStatement = q_row("SELECT s.*, r.payout_done, r.gross, r.tds, r.admin_charge, r.net, r.reason,
                                  p.status AS payout_status, p.reject_reason AS payout_reason,
-                                 w.status AS report_status, wr.status AS reservation_status
+                                 COALESCE(w.status,CASE WHEN successor.source_status IN ('unpaid','in_process','paid') THEN successor.source_status END) AS report_status,
+                                 wr.status AS reservation_status,
+                                 COALESCE(successor.statement_id,CASE WHEN period_run.status<>'legacy' AND period_run.statement_id<>s.id THEN period_run.statement_id END) AS superseded_by
                           FROM payout_statement_rows r
                           JOIN payout_statements s ON s.id = r.statement_id
                           LEFT JOIN payouts p ON p.id = r.payout_id AND p.user_id = r.user_id
                           LEFT JOIN weekly_payout_runs w ON w.statement_id=s.id
+                          LEFT JOIN weekly_payout_runs period_run ON period_run.period_end=s.period_date
+                          LEFT JOIN weekly_payout_generations successor ON successor.source_statement_id=s.id
                           LEFT JOIN weekly_payout_reservations wr ON wr.payout_id=r.payout_id AND wr.user_id=r.user_id AND wr.statement_id=r.statement_id
                           WHERE r.user_id = ? ORDER BY s.period_date DESC, s.id DESC LIMIT 1", [$u['id']]);
 $recentTx = q_all("SELECT * FROM wallet_transactions WHERE user_id = ? ORDER BY id DESC LIMIT 6", [$u['id']]);
@@ -297,6 +301,7 @@ require __DIR__ . '/../includes/dash_header.php';
             <div class="card-title"><i class="fas fa-file-alt" aria-hidden="true"></i> Latest Weekly Payout Statement
                 <span class="right"><a class="btn btn-primary btn-sm" href="receipt.php?statement=<?= (int)$latestStatement['id'] ?>">⬇ Download Receipt</a></span>
             </div>
+            <?php if ($latestStatement['superseded_by']): ?><p class="form-hint">This is a historical, superseded snapshot; its original payout status is retained.</p><?php endif; ?>
             <table class="kv-table" style="width:100%">
                 <tr><td>Week</td><td><b><?= payout_statement_week_label($latestStatement) ?></b></td></tr>
                 <tr><td>Generated</td><td><?= dmy($latestStatement['run_ts'], true) ?></td></tr>

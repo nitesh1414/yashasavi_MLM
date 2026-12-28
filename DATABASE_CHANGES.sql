@@ -1,5 +1,6 @@
 -- ===========================================================================
--- DATABASE CHANGES & DEPLOYMENT NOTES: 1.8.51 WEEKLY PAYOUTS + 1.8.50 INCOME RULES
+-- DATABASE CHANGES & DEPLOYMENT NOTES: 1.8.61 WEEKLY QUALIFICATION / REVISIONS
+-- Includes the 1.8.51 weekly payout and 1.8.50 income-rule foundations.
 -- Single developer handoff for all database changes in this release.
 -- ===========================================================================
 -- WARNING: this is financial software with live data. Do not run a fresh
@@ -17,7 +18,7 @@
 --    writers. The baseline apply locks entire input ranges and can take a long
 --    time on a large network; allow for database timeouts and capacity.
 -- 3. Select the intended database explicitly, check table engines, and execute
---    the seven CREATE statements and the coordination-row INSERT below. They are
+--    the eleven CREATE statements and the coordination-row INSERT below. They are
 --    additive and idempotent; MySQL DDL autocommits. Existing tables with these names must be checked against
 --    the definitions below: IF NOT EXISTS will not repair an incompatible one.
 --    All of these plus settings, admins, plan_settings, ranks, users, orders,
@@ -29,7 +30,16 @@
 -- 4. Deploy all application files together, clear PHP/opcode and worker caches,
 --    and keep writers paused. Do NOT run the generic installer/fresh seed.
 --    The generic /install/upgrade.php can create missing tables but also offers
---    content/catalog changes; this SQL avoids those optional changes.
+--    content/catalog changes; this SQL avoids those optional changes. After the
+--    SQL and code deployment, while all writers remain stopped, verify that
+--    config.php/config.local.php selects the intended DB and APP_TIMEZONE, then run:
+--       php cron/weekly_payout_baseline.php --capture
+--    This idempotently records saved Self BV and the current green threshold
+--    using the application clock. It changes no wallet or payout, and does NOT
+--    establish earlier Self BV qualification. The authenticated web upgrader
+--    performs the same observation; do not use the fresh installer. Ensure the
+--    application clock is synchronized. If the command fails, investigate before
+--    resuming writers; do not fabricate or backdate observations.
 -- 5. On a pre-1.8.50 installation the setting income_rules_1850 must be ABSENT
 --    until the first reconciliation is reviewed and confirmed. A site already
 --    reconciled on 1.8.50 retains its ready marker; upgrading to 1.8.51 does NOT
@@ -62,12 +72,24 @@
 --    balances, income, points, payout eligibility and both ledgers before
 --    resuming writers. A stale preview or a DB error applies nothing.
 --
--- WEEKLY PAYOUT DEPLOYMENT (1.8.51)
+-- WEEKLY PAYOUT DEPLOYMENT (1.8.61; builds on 1.8.51)
 -- - Stop cron and ALL old application/integration writers before deployment.
---   Old code does not know about reservations and must not run concurrently
---   with this release. Create the two new InnoDB tables below (including on an
---   already-reconciled 1.8.50 database); do not modify old payout or statement
---   rows. Check table definitions and transactional engines on staging first.
+--   Old code does not know about reservations, cutoff eligibility or revisions
+--   and must not run concurrently with this release. Create the weekly InnoDB
+--   tables below, including the four 1.8.61 evidence/revision tables, even on
+--   an already-reconciled database. Do not modify old payout or statement rows.
+--   Check table definitions and transactional engines on staging first.
+-- - At each Saturday 23:59:59 in APP_TIMEZONE a member must have a dated Self
+--   BV observation proving either at least 3,000 BV or a green ID under the
+--   green threshold known for that cutoff. Manual activation is NOT proof.
+--   A saved plan updated_at is the lower bound for its initial threshold; later
+--   changes are recorded by the app. Without reliable threshold history, only
+--   proven 3,000 BV qualifies. Without a dated BV observation the member is
+--   excluded (not calculated), and the report records an unverified count.
+--   The upgrade/CLI baseline only proves the saved BV from its observation time.
+--   Never infer a past cutoff from current BV, a later threshold or activated_at;
+--   missing history needs accounting review, not fabricated backdated entries.
+--   Earlier unpaid income can carry into a later week once the member qualifies.
 -- - From v1.8.53, an authenticated active superadmin panel visit from Monday
 --   generates due Sunday–Saturday reports and catches up missed weeks. On an
 --   already-ready site this can happen immediately on the first panel GET,
@@ -95,12 +117,28 @@
 --   Paid records the administrator's confirmation; it does NOT transfer funds.
 --   Review current eligibility/bank details when arranging payment separately;
 --   the app cannot verify an external bank transfer or reverse one.
+-- - A superadmin can regenerate an unpaid or paid current statement as a new
+--   OUTSTANDING-ONLY revision. It releases unpaid reservations without debit
+--   or refund, keeps paid and legacy held requests, and subtracts all paid/held
+--   amounts across weeks. Original statement rows and payment records remain;
+--   the source status, batch timestamps, actor, qualification evidence and new
+--   revision link are retained for audit. Superseded snapshots are historical,
+--   not instructions to pay again. An In Process report cannot be regenerated:
+--   first verify external transfers and mark Paid or explicitly release holds.
+--   Regeneration does not reverse or initiate any external bank transfer. Review
+--   the report and ALL external transfers before releasing or regenerating it.
+--   The release form requires acknowledgment that no external transfer was made
+--   for those reservations, including when JavaScript is disabled. Very old
+--   statements with non-Saturday cutoffs cannot be regenerated automatically;
+--   accounting must review their original dates and payments, not guess a week.
 -- - Legacy report/manual pending requests were ALREADY debited and must only
 --   be processed individually; never create reservations for or refund them
---   twice. A superadmin can explicitly release a new unpaid report's remaining
---   reservations (for example before a negative reconciliation), with actor,
---   reason and timestamp recorded. This makes the funds available without a
---   refund or payout, and affected income remains unpaid for a later report.
+--   twice. A legacy weekly hold may be marked paid only when its Saturday
+--   qualification is established; otherwise it stays held until reviewed or
+--   explicitly rejected through the existing one-time refund path. Manual
+--   requests retain their separate behavior. A superadmin can explicitly
+--   release a new unpaid report's remaining reservations, with actor, reason
+--   and timestamp recorded; this is not a refund or payment.
 -- - NEVER roll back application code while new weekly reservations are active:
 --   older code would spend reserved funds or refund money never debited.
 --   Stop jobs and writers, explicitly settle/release every reservation under
@@ -189,9 +227,14 @@
 -- Repeat for historical, pending, shortfall, migration, integrity, custom_plan,
 -- rank, payouts, moves, offset, payout_timing, schema_guard and registration.
 --   YASH_TEST_DB=yash_test_weekly YASH_TEST_ALLOW_RESET=1 php tests/weekly_payouts_test.php lifecycle
--- Repeat for scheduling, legacy, upgrade, reconciliation, rollback, multiweek,
--- eligibility, kyc and storage. With Node.js and PHP CLI + PDO MySQL installed:
+-- Repeat for scheduling, auto_visit, legacy, upgrade, reconciliation, rollback,
+-- multiweek, eligibility, kyc, storage, cutoff, plan_history, baseline,
+-- regeneration, regeneration_legacy, regeneration_rollback and cutoff_settlement.
+-- With Node.js and PHP CLI + PDO MySQL installed:
 --   YASH_TEST_DB=yash_test_weekly_race YASH_TEST_ALLOW_RESET=1 node tests/weekly_payouts_concurrency.mjs
+--   YASH_TEST_DB=yash_test_weekly_migration YASH_TEST_ALLOW_RESET=1 node tests/weekly_payouts_migration_test.mjs
+-- The migration test also requires mysql2 and a PHP connection configured to
+-- the same DB server; it executes this complete SQL and the capture command.
 -- The test scripts DROP/RESEED application tables in the selected database.
 -- Use separate disposable DBs for simultaneous suites; NEVER point these tests
 -- at production or a database whose data must be kept.
@@ -278,6 +321,53 @@ CREATE TABLE IF NOT EXISTS weekly_payout_reservations (
     UNIQUE KEY uq_weekly_member (statement_id, user_id),
     INDEX idx_weekly_user_status (user_id, status),
     INDEX idx_weekly_statement (statement_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 1.8.61: prospective qualification evidence and immutable revision links.
+CREATE TABLE IF NOT EXISTS weekly_payout_bv_baselines (
+    user_id INT UNSIGNED NOT NULL PRIMARY KEY,
+    self_bv DECIMAL(14,2) NOT NULL,
+    observed_at DATETIME NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS weekly_payout_plan_history (
+    id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    activation_bv DECIMAL(12,2) NOT NULL,
+    effective_at DATETIME NOT NULL,
+    recorded_at DATETIME NOT NULL,
+    admin_id INT UNSIGNED NULL,
+    INDEX idx_weekly_plan_effective (effective_at, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS weekly_payout_generations (
+    statement_id INT UNSIGNED NOT NULL PRIMARY KEY,
+    period_end DATE NOT NULL,
+    source_statement_id INT UNSIGNED NULL,
+    source_status VARCHAR(20) NULL,
+    source_run_json LONGTEXT NULL,
+    generated_by INT UNSIGNED NULL,
+    generated_at DATETIME NOT NULL,
+    cutoff_threshold DECIMAL(12,2) NULL,
+    threshold_source VARCHAR(60) NOT NULL,
+    excluded_ineligible INT UNSIGNED NOT NULL DEFAULT 0,
+    excluded_unverified INT UNSIGNED NOT NULL DEFAULT 0,
+    released_count INT UNSIGNED NOT NULL DEFAULT 0,
+    UNIQUE KEY uq_weekly_revision_source (source_statement_id),
+    INDEX idx_weekly_generation_period (period_end)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS weekly_payout_qualifications (
+    statement_id INT UNSIGNED NOT NULL,
+    user_id INT UNSIGNED NOT NULL,
+    self_bv DECIMAL(14,2) NOT NULL,
+    observed_at DATETIME NOT NULL,
+    observation_source VARCHAR(40) NOT NULL,
+    bv_log_id INT UNSIGNED NULL,
+    green_threshold DECIMAL(12,2) NULL,
+    threshold_source VARCHAR(60) NOT NULL,
+    qualification_rule VARCHAR(20) NOT NULL,
+    PRIMARY KEY (statement_id, user_id),
+    INDEX idx_weekly_qualification_user (user_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- Permanent mutex; this does NOT enable income rules or recalculate anything.

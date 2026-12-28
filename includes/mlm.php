@@ -702,17 +702,30 @@ require_once __DIR__ . '/weekly_payouts.php';
 /** One payout statement (header row) by id. */
 function payout_statement($id)
 {
-    return q_row("SELECT s.*, w.status AS report_status, w.paid_at AS report_paid_at
-                  FROM payout_statements s LEFT JOIN weekly_payout_runs w ON w.statement_id=s.id
+    return q_row("SELECT s.*, w.status AS report_status, w.paid_at AS report_paid_at,
+                         g.source_statement_id,g.source_status,g.source_run_json,g.generated_by,
+                         g.cutoff_threshold,g.threshold_source,g.excluded_ineligible,g.excluded_unverified,g.released_count,
+                         COALESCE(successor.statement_id,CASE WHEN period_run.status<>'legacy' AND period_run.statement_id<>s.id THEN period_run.statement_id END) AS superseded_by,
+                         successor.source_status AS superseded_status,
+                         COALESCE(successor.generated_by,CASE WHEN period_run.status<>'legacy' AND period_run.statement_id<>s.id THEN period_generation.generated_by END) AS superseded_by_admin,
+                         COALESCE(successor.generated_at,CASE WHEN period_run.status<>'legacy' AND period_run.statement_id<>s.id THEN period_generation.generated_at END) AS superseded_at
+                  FROM payout_statements s
+                  LEFT JOIN weekly_payout_runs w ON w.statement_id=s.id
+                  LEFT JOIN weekly_payout_runs period_run ON period_run.period_end=s.period_date
+                  LEFT JOIN weekly_payout_generations g ON g.statement_id=s.id
+                  LEFT JOIN weekly_payout_generations successor ON successor.source_statement_id=s.id
+                  LEFT JOIN weekly_payout_generations period_generation ON period_generation.statement_id=period_run.statement_id
                   WHERE s.id = ?", [(int)$id]);
 }
 
-/** Week label of a statement: "from Sunday <d> - to Saturday <d>". */
+/** Week label; older statements sometimes used an arbitrary cutoff date. */
 function payout_statement_week_label(array $statement)
 {
-    $sat = $statement['period_date'];
-    $sun = date('Y-m-d', strtotime($sat . ' -6 days'));
-    return 'from Sunday ' . dmy($sun) . ' - to Saturday ' . dmy($sat);
+    $sat = (string)$statement['period_date'];
+    $date = DateTimeImmutable::createFromFormat('!Y-m-d', $sat, new DateTimeZone(APP_TIMEZONE));
+    if (!$date || $date->format('Y-m-d') !== $sat) { return 'Legacy cutoff (invalid date)'; }
+    if ($date->format('w') !== '6') { return 'Legacy cutoff ' . dmy($sat) . ' (not a Saturday)'; }
+    return 'from Sunday ' . dmy($date->modify('-6 days')->format('Y-m-d')) . ' - to Saturday ' . dmy($sat);
 }
 
 /** A new weekly payout's state comes from both the report and its own
@@ -753,10 +766,16 @@ function payout_statement_status(array $row)
 function payout_statement_rows($statementId)
 {
     return q_all("SELECT r.*, p.status AS payout_status, p.paid_at AS payout_paid_at, p.reject_reason AS payout_reason,
-                         w.status AS report_status, wr.status AS reservation_status
+                         COALESCE(w.status, CASE WHEN successor.source_status IN ('unpaid','in_process','paid') THEN successor.source_status END) AS report_status, wr.status AS reservation_status,
+                         qual.self_bv AS cutoff_self_bv,qual.observed_at AS cutoff_observed_at,
+                         qual.observation_source AS cutoff_observation_source,qual.bv_log_id AS cutoff_bv_log_id,
+                         qual.green_threshold AS cutoff_green_threshold,qual.threshold_source AS cutoff_threshold_source,
+                         qual.qualification_rule AS cutoff_qualification_rule
                   FROM payout_statement_rows r
                   LEFT JOIN payouts p ON p.id = r.payout_id AND p.user_id = r.user_id
                   LEFT JOIN weekly_payout_runs w ON w.statement_id=r.statement_id
+                  LEFT JOIN weekly_payout_generations successor ON successor.source_statement_id=r.statement_id
+                  LEFT JOIN weekly_payout_qualifications qual ON qual.statement_id=r.statement_id AND qual.user_id=r.user_id
                   LEFT JOIN weekly_payout_reservations wr ON wr.payout_id=r.payout_id AND wr.user_id=r.user_id AND wr.statement_id=r.statement_id
                   WHERE r.statement_id = ? ORDER BY r.payout_done DESC, r.username ASC", [(int)$statementId]);
 }
@@ -766,11 +785,15 @@ function member_payout_statements($userId)
 {
     return q_all("SELECT s.*, r.payout_done, r.payout_id, r.gross, r.tds, r.admin_charge, r.net,
                          r.reason, r.kyc_status, r.bank_ok, p.status AS payout_status, p.paid_at AS payout_paid_at,
-                         p.reject_reason AS payout_reason, w.status AS report_status, wr.status AS reservation_status
+                         p.reject_reason AS payout_reason, COALESCE(w.status,CASE WHEN successor.source_status IN ('unpaid','in_process','paid') THEN successor.source_status END) AS report_status,
+                         wr.status AS reservation_status,
+                         COALESCE(successor.statement_id,CASE WHEN period_run.status<>'legacy' AND period_run.statement_id<>s.id THEN period_run.statement_id END) AS superseded_by
                   FROM payout_statement_rows r
                   JOIN payout_statements s ON s.id = r.statement_id
                   LEFT JOIN payouts p ON p.id = r.payout_id AND p.user_id = r.user_id
                   LEFT JOIN weekly_payout_runs w ON w.statement_id=s.id
+                  LEFT JOIN weekly_payout_runs period_run ON period_run.period_end=s.period_date
+                  LEFT JOIN weekly_payout_generations successor ON successor.source_statement_id=s.id
                   LEFT JOIN weekly_payout_reservations wr ON wr.payout_id=r.payout_id AND wr.user_id=r.user_id AND wr.statement_id=r.statement_id
                   WHERE r.user_id = ?
                   ORDER BY s.period_date DESC, s.id DESC", [(int)$userId]);
@@ -779,11 +802,16 @@ function member_payout_statements($userId)
 /** All payout rows of one report run (same creation timestamp). */
 function payout_report_rows($runTs)
 {
-    return q_all("SELECT p.*, u.username, u.full_name, u.mobile, wr.status AS reservation_status, w.status AS report_status
+    return q_all("SELECT p.*, u.username, u.full_name, u.mobile, wr.statement_id AS weekly_statement_id,
+                         wr.status AS reservation_status,
+                         COALESCE(w.status,CASE WHEN successor.source_status IN ('unpaid','in_process','paid') THEN successor.source_status END) AS report_status,
+                         successor.statement_id AS superseded_by,g.source_statement_id
                   FROM payouts p JOIN users u ON u.id = p.user_id
                   LEFT JOIN weekly_payout_reservations wr ON wr.payout_id=p.id
                   LEFT JOIN weekly_payout_runs w ON w.statement_id=wr.statement_id
-                  WHERE p.created_at = ? ORDER BY u.username ASC", [$runTs]);
+                  LEFT JOIN weekly_payout_generations successor ON successor.source_statement_id=wr.statement_id
+                  LEFT JOIN weekly_payout_generations g ON g.statement_id=wr.statement_id
+                  WHERE p.created_at = ? ORDER BY u.username ASC, p.id ASC", [$runTs]);
 }
 
 /** Super admin marks a payout as paid or rejects it (refund). */
@@ -803,6 +831,26 @@ function process_payout($payoutId, $action, $adminId, $reason = '')
             return [false, 'Payout request is already processed.'];
         }
         if ($action === 'paid') {
+            // A legacy weekly request was already debited, but it must not be
+            // marked paid for a member who was unqualified at that week's
+            // cutoff. Keep the hold intact; an explicit rejection uses the
+            // original one-time refund path. Unlinked manual requests retain
+            // their existing behavior.
+            $reports = q_all("SELECT s.period_date,r.user_id FROM payout_statement_rows r
+                              JOIN payout_statements s ON s.id=r.statement_id WHERE r.payout_id=?", [(int)$payoutId]);
+            if ($reports) {
+                $member = q_row("SELECT * FROM users WHERE id=? FOR UPDATE", [(int)$p['user_id']]);
+                $plan = get_plan(true);
+                foreach ($reports as $report) {
+                    if (!$member || (int)$report['user_id'] !== (int)$p['user_id'] || !weekly_valid_period($report['period_date'])) {
+                        return [false, 'Legacy weekly payout evidence is inconsistent; the held request was not changed.'];
+                    }
+                    $cut = $report['period_date'] . ' 23:59:59';
+                    if (weekly_qualification_at_cutoff($member, $cut, weekly_threshold_at_cutoff($plan, $cut))['status'] !== 'qualified') {
+                        return [false, 'This legacy weekly request cannot be marked paid: cutoff qualification is not established. Its original debit remains held; review or reject it using the existing refund action.'];
+                    }
+                }
+            }
             q("UPDATE payouts SET status = 'paid', paid_at = ?, processed_by = ? WHERE id = ?",
               [now(), $adminId, $payoutId]);
             q("UPDATE users SET total_withdrawn = total_withdrawn + ? WHERE id = ?",

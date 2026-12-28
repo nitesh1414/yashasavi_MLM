@@ -79,7 +79,8 @@ if (is_post()) {
                 }
                 foreach (['orders', 'order_items', 'commissions', 'wallet_transactions', 'payouts', 'payout_statements',
                           'payout_statement_rows', 'bv_logs', 'points_logs', 'income_sponsor_events', 'income_rank_events',
-                          'income_recalc_runs', 'income_recalc_entries', 'weekly_payout_runs', 'weekly_payout_reservations'] as $table) {
+                          'income_recalc_runs', 'income_recalc_entries', 'weekly_payout_runs', 'weekly_payout_reservations',
+                          'weekly_payout_generations', 'weekly_payout_qualifications'] as $table) {
                     if ((int)q_val("SELECT COUNT(*) FROM $table") > 0) {
                         throw new RuntimeException('Wipe is blocked because business or reconciliation history exists. No data was deleted.');
                     }
@@ -87,12 +88,14 @@ if (is_post()) {
                 $hasValues = (int)q_val("SELECT COUNT(*) FROM users WHERE self_bv <> 0 OR left_bv <> 0 OR right_bv <> 0
                     OR matched_pairs <> 0 OR reward_points <> 0 OR COALESCE(rank_id, 0) <> 0 OR wallet_balance <> 0
                     OR total_earned <> 0 OR total_withdrawn <> 0");
+                $hasValues += (int)q_val("SELECT COUNT(*) FROM weekly_payout_bv_baselines WHERE self_bv <> 0");
                 $hasState = (int)q_val("SELECT COUNT(*) FROM income_matching_state WHERE processed_bv <> 0 OR points_processed_bv <> 0
                     OR pending_pairs <> 0 OR pending_bv <> 0 OR pending_amount <> 0 OR pending_points <> 0 OR first_match_seen <> 0
                     OR first_parent_id IS NOT NULL OR first_bonus_amount <> 0 OR first_bonus_order_id IS NOT NULL
                     OR first_bonus_commission_id IS NOT NULL OR first_bonus_status <> 'none'");
                 if ($hasValues || $hasState) { throw new RuntimeException('Wipe is blocked because BV or income state exists. No data was deleted.'); }
                 q("DELETE FROM income_matching_state WHERE user_id <> ?", [$keep]);
+                q("DELETE FROM weekly_payout_bv_baselines WHERE user_id <> ?", [$keep]);
                 q("DELETE FROM users WHERE id <> ?", [$keep]);
                 q("DELETE FROM settings WHERE skey = 'line_seed'");
             });

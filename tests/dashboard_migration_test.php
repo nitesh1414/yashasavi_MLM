@@ -42,7 +42,8 @@ function run_dashboard_migration()
 }
 q('UPDATE plan_settings SET car_fund_points=321,car_fund_amount=76543.21 WHERE id=1');
 save_setting('dashboard_tour_points', '77'); save_setting('dashboard_tour_amount', '12345.67');
-q("UPDATE users SET kyc_status='verified',bank_name='Test Bank',bank_account_no='123456',bank_ifsc='TEST0001' WHERE id=1");
+q("UPDATE users SET created_at='2020-01-01 00:00:00',self_bv=3000,kyc_status='verified',bank_name='Test Bank',bank_account_no='123456',bank_ifsc='TEST0001' WHERE id=1");
+q("INSERT INTO bv_logs (user_id,kind,bv,balance_after,note,created_at) VALUES (1,'self',3000,3000,'Dated migration fixture','2020-01-02 00:00:00')");
 $GLOBALS['__commission_clock'] = date('Y-m-d H:i:s', strtotime('-21 days'));
 db_tx(function () { income_rules_ready(true); add_commission(1, null, 'binary', 1250, 0, null, 'Migration rehearsal'); });
 unset($GLOBALS['__commission_clock']);

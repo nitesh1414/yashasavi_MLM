@@ -47,7 +47,7 @@ if (is_post()) {
         }
         if (!$errors) {
             try {
-                db_tx(function () use ($updates) {
+                db_tx(function () use ($updates, $a) {
                     income_rules_ready(true); // same lock order as orders and reconciliation
                     $current = q_row("SELECT * FROM plan_settings WHERE id = 1 FOR UPDATE");
                     if (!$current) { throw new RuntimeException('MLM plan settings are missing.'); }
@@ -55,9 +55,11 @@ if (is_post()) {
                     if ((float)$final['tds_percent'] + (float)$final['admin_charge_percent'] > 100) {
                         throw new RuntimeException('TDS and admin charges together cannot exceed 100%.');
                     }
+                    $savedAt = now();
+                    weekly_record_plan_change($current, $final, $a['id'], $savedAt);
                     $sets = []; $params = [];
                     foreach ($updates as $k => $v) { $sets[] = "$k = ?"; $params[] = $v; }
-                    $sets[] = 'updated_at = ?'; $params[] = now(); $params[] = 1;
+                    $sets[] = 'updated_at = ?'; $params[] = $savedAt; $params[] = 1;
                     q("UPDATE plan_settings SET " . implode(', ', $sets) . " WHERE id = ?", $params);
                 });
                 flash('success', 'MLM plan settings saved. Historical income and BV have not been recalculated; use the separate Recalculate Income & BV action after saving.');
