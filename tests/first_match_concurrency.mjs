@@ -64,6 +64,7 @@ async function setup(parentActive) {
 async function state(fixture) {
   return json(`q_row("SELECT
     (SELECT sponsor_id FROM users WHERE id=${fixture.b}) sponsor_id,
+    (SELECT placement_id FROM users WHERE id=${fixture.b}) placement_id,
     (SELECT first_bonus_status FROM income_matching_state WHERE user_id=${fixture.b}) bonus_status,
     (SELECT COUNT(*) FROM income_first_match_evidence WHERE user_id=${fixture.b}) evidence_count,
     (SELECT eligible FROM income_first_match_evidence WHERE user_id=${fixture.b}) eligible,
@@ -135,6 +136,29 @@ check(result.blocked && result.result[0], 'first-match approval waits for an in-
 check(+s.recorded_parent === f.a && +s.recorded_sponsor === 1 && +s.eligible === 0 && s.bonus_status === 'none',
   'first-match evidence reflects the committed nonqualifying sponsor');
 check(+s.bonus_count === 0 && +s.matching_count === 1, 'the child receives matching income but the non-sponsoring parent receives no bonus');
+
+// A placement move racing with the first pair must serialize too. The
+// member's sponsor stays A while the whole subtree moves to the root's right.
+f = await setup(true);
+result = await race(`$r=approve_order(${f.last},1); if (!$r[0]) { throw new RuntimeException('First approval failed'); }`,
+  `move_user_position(${f.b},1,'R',1)`);
+s = await state(f);
+check(result.blocked && result.result[0], 'placement move waits for an in-flight first match');
+check(+s.placement_id === 1 && +s.sponsor_id === f.a && +s.recorded_parent === f.a
+  && +s.recorded_sponsor === f.a && +s.eligible === 1, 'a later move does not rewrite the qualifying first-pair relationship');
+check(+s.bonus_count === 1 && +s.bonus_amount === 225 && s.bonus_status === 'paid',
+  'a later move does not reverse or duplicate the qualifying bonus');
+
+f = await setup(true);
+result = await race(`$r=move_user_position(${f.b},1,'R',1); if (!$r[0]) { throw new RuntimeException('First move failed: '.$r[1]); }`,
+  `approve_order(${f.last},1)`);
+s = await state(f);
+check(result.blocked && result.result[0], 'first-match approval waits for an in-flight placement move');
+check(+s.placement_id === 1 && +s.sponsor_id === f.a && +s.recorded_parent === 1
+  && +s.recorded_sponsor === f.a && +s.eligible === 0 && s.bonus_status === 'none',
+  'the committed move is reflected when the first pair occurs');
+check(+s.bonus_count === 0 && +s.matching_count === 1,
+  'the former parent gets no first-match bonus after the move, while matching income remains');
 
 // Two attempts to approve the same order cannot create two first-match payouts.
 f = await setup(true);

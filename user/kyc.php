@@ -2,6 +2,7 @@
 /** Upload KYC documents (PAN + Aadhaar images) — distributor self-service */
 require_once __DIR__ . '/../includes/init.php';
 require_once __DIR__ . '/../includes/kyc.php';
+require_once __DIR__ . '/../includes/member_upline_privacy.php';
 $u = require_user();
 
 if (is_post()) {
@@ -50,7 +51,7 @@ require __DIR__ . '/../includes/dash_header.php';
                 <td><?php if ($u['kyc_status'] === 'verified'): ?><b style="color:#2e7d32">✔ Verified</b>
                     <?php elseif ($u['kyc_status'] === 'rejected'): ?><b style="color:#c62828">✖ Rejected</b>
                     <?php else: ?><b style="color:#b28704">⏳ Pending verification</b><?php endif; ?></td></tr>
-            <?php if ($u['kyc_remark']): ?><tr><td>Remark</td><td><?= e($u['kyc_remark']) ?></td></tr><?php endif; ?>
+            <?php if ($u['kyc_remark']): ?><tr><td>Remark</td><td><?= e(member_private_text($u['kyc_remark'])) ?></td></tr><?php endif; ?>
         </table>
     </div>
 

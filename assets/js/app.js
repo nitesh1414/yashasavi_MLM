@@ -80,7 +80,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     .then(function (r) { return r.json(); })
                     .then(function (d) {
                         if (d.found) {
-                            sponsorName.textContent = '✓ ' + d.name;
+                            sponsorName.textContent = '✓ ' + (d.name || 'Sponsor verified');
                             sponsorName.style.color = '#2e7d32';
                         } else {
                             sponsorName.textContent = '✗ Sponsor not found';

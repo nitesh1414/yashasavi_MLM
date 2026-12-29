@@ -1,6 +1,7 @@
 <?php
 /** Weekly payout statement receipt — printable / downloadable by the member. */
 require_once __DIR__ . '/../includes/init.php';
+require_once __DIR__ . '/../includes/member_upline_privacy.php';
 $u = require_user();
 
 $statementId = (int)get_str('statement');
@@ -116,9 +117,9 @@ require __DIR__ . '/../includes/dash_header.php';
         <?php if ($mine['payout_status'] === 'paid' && $mine['payout_paid_at']): ?>
             <div style="margin-top:6px;font-size:13px">Marked paid on <?= e(dmy($mine['payout_paid_at'], true)) ?>.</div>
         <?php elseif (!empty($mine['payout_reason'])): ?>
-            <div style="margin-top:6px;font-size:13px"><?= e($mine['payout_reason']) ?><?php if ($mine['reservation_status'] === 'released'): ?> The reservation was not a wallet debit, so no refund was needed.<?php endif; ?></div>
+            <div style="margin-top:6px;font-size:13px"><?= e(member_private_text($mine['payout_reason'])) ?><?php if ($mine['reservation_status'] === 'released'): ?> The reservation was not a wallet debit, so no refund was needed.<?php endif; ?></div>
         <?php elseif (!(int)$mine['payout_done']): ?>
-            <div style="margin-top:6px;font-size:13px"><?= e($mine['reason']) ?>
+            <div style="margin-top:6px;font-size:13px"><?= e(member_private_text($mine['reason'])) ?>
                 No payout was created and the displayed deductions were not applied.</div>
         <?php elseif ($mine['reservation_status'] === 'reserved'): ?>
             <div style="margin-top:6px;font-size:13px">The gross amount is reserved in your wallet, not yet debited.</div>

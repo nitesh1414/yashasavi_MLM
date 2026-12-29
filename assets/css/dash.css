@@ -298,6 +298,9 @@ select.form-control { appearance: auto; }
 .tree .t-pill .t-id { display: block; font-size: 9px; font-weight: 600; line-height: 1.15; color: #2b3a2b; }
 .tree .t-pill.on .t-ico { color: #2e7d32; }
 .tree .t-pill.off .t-ico { color: #c62828; }
+.tree .t-node.private .t-pill { background: #f3f4f3; color: #66706a; cursor: default; }
+.tree .t-node.private .t-pill:hover { box-shadow: 0 1px 3px rgba(0, 0, 0, .14); }
+.tree .private-slot span { color: #68786b; font-size: 10px; }
 .tree .t-node.root .t-pill { box-shadow: 0 0 0 2px rgba(214, 168, 60, .65), 0 1px 3px rgba(0, 0, 0, .14); }
 
 /* data source for the popup (never rendered inside the tree, so the chart

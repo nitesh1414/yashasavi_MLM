@@ -1,6 +1,7 @@
 <?php
 /** Order details + invoice view */
 require_once __DIR__ . '/../includes/init.php';
+require_once __DIR__ . '/../includes/member_upline_privacy.php';
 $u = require_user();
 
 $id = get_int('id');
@@ -65,7 +66,7 @@ require __DIR__ . '/../includes/dash_header.php';
                 <tr><td>Approved On</td><td><?= dmy($order['approved_at'], true) ?></td></tr>
                 <?php endif; ?>
                 <?php if ($order['remark']): ?>
-                <tr><td>Remark</td><td><?= e($order['remark']) ?></td></tr>
+                <tr><td>Remark</td><td><?= e(member_private_text($order['remark'])) ?></td></tr>
                 <?php endif; ?>
             </table>
         </div>

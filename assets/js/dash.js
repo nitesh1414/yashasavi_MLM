@@ -136,7 +136,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 fetch(spField.dataset.sponsorApi + '?action=sponsor&sid=' + encodeURIComponent(v))
                     .then(function (r) { return r.json(); })
                     .then(function (d) {
-                        spName.textContent = d.found ? ('✓ ' + d.name) : '✗ Sponsor not found';
+                        spName.textContent = d.found ? ('✓ ' + (d.name || 'Sponsor verified')) : '✗ Sponsor not found';
                     })
                     .catch(function () { spName.textContent = ''; });
             }, 350);

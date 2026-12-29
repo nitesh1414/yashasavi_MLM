@@ -23,6 +23,8 @@ super-admin MLM management console, in one self-contained PHP + MySQL codebase w
 - Earnings breakdown (sponsor / matching / first-match / rank), wallet statement
 - Payout requests with recorded TDS and admin deductions; current-rate estimates are labelled separately
 - Profile (personal / bank / KYC) and password management
+- Sponsor and upline details are omitted from member-panel network views; superadmins
+  retain the full relationships
 
 **CMS admin** (`admin/`)
 - Pages (CKEditor WYSIWYG, SEO fields, menu ordering), Products (images, MRP/DP/BV,
@@ -102,6 +104,27 @@ with the reviewed current projection, including observed or pending decisions, w
 retaining their prior values in the audit. It preserves original payout, commission and
 wallet records. Never apply it merely as an upgrade step. Review the backup, migration
 and rollback procedure in [DATABASE_CHANGES.sql](DATABASE_CHANGES.sql).
+
+## Member-panel privacy
+
+Member profiles, teams and trees do not show sponsor or placement-parent identities.
+Downline and direct-referral views remain available; when a member is both a current
+upline and a downline after a relationship change, their tree position is anonymous.
+The superadmin panel retains the full network details. Public referral registration
+still accepts a supplied sponsor ID, but public/member sponsor lookup only verifies
+it; names and resolved member IDs are returned only to an active superadmin. Validation
+still reveals whether a supplied identifier belongs to an active account.
+
+Because historic relationships and former names are not fully recorded, arbitrary
+commission, wallet, payout, order and KYC notes cannot be reliably redacted. The
+member panel therefore shows fixed non-identifying summaries or known system reasons
+and directs members to support for other details. Original notes and financial records
+are unchanged and remain available to superadmins. Registration success share cards
+also omit sponsor details.
+
+Version 1.8.65 adds no database migration when upgrading from 1.8.64. Earlier
+installations still require the applicable schema upgrades and precautions in
+[DATABASE_CHANGES.sql](DATABASE_CHANGES.sql); deploy the complete code together.
 
 ## Requirements
 
@@ -344,6 +367,26 @@ and visibility tables, runs the web upgrader, and exercises permissions, CSRF,
 statement hiding/restoration, regeneration and actual test payments. It leaves its fixtures in the test DB. Browser
 dependencies and optional test credentials are described below. Do not run destructive
 suites in parallel against the same DB.
+
+## Member privacy regression tests
+
+`php tests/member_upline_privacy_test.php` is database-free. The browser test
+below writes fixtures, changes their relationships, creates registrations and
+payout records, and leaves them in the database. Superadmin visits can also
+create due weekly reports. Use only a dedicated disposable test site/database:
+
+```sh
+YASH_TEST_DB=yash_test_privacy YASH_TEST_ALLOW_RESET=1 php tests/seed_disposable.php
+YASH_TEST_DB=yash_test_privacy YASH_TEST_ALLOW_WRITES=1 \
+  YASH_TEST_BASE_URL=http://127.0.0.1:8080 node tests/member_upline_privacy_ui_test.mjs
+```
+
+The site and test must use the same database; `DB_HOST`, `DB_PORT`, `DB_USER` and
+`DB_PASS` can be set for the Node connection. The test verifies raw responses,
+independent sponsor/placement chains, historical notes, superadmin visibility,
+registration, authorization, tree connectors and mobile/no-JavaScript behavior.
+The first command drops and reseeds every application table. Do not use a real
+or shared database.
 
 ## Dashboard regression tests
 

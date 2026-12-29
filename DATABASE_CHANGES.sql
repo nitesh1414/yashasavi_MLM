@@ -1,5 +1,8 @@
 -- ===========================================================================
 -- DATABASE CHANGES & DEPLOYMENT NOTES: 1.8.64 DIRECT-SPONSOR FIRST-MATCH RULE
+-- Version 1.8.65 member-panel privacy adds no schema changes; an installation
+-- already upgraded to 1.8.64 does not need to run this SQL again for 1.8.65.
+-- Earlier installations must still follow the applicable steps below.
 -- Includes the 1.8.51 weekly payout and 1.8.50 income-rule foundations.
 -- Single developer handoff for all database changes in this release.
 -- ===========================================================================

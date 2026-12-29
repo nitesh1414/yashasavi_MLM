@@ -1,6 +1,7 @@
 <?php
 /** Payout → Incentive Payout Report (weekly, Sunday → Saturday). */
 require_once __DIR__ . '/../includes/init.php';
+require_once __DIR__ . '/../includes/member_upline_privacy.php';
 require_once __DIR__ . '/../includes/payout_lib.php';
 $u = require_user();
 $plan = get_plan();
@@ -44,7 +45,7 @@ $admPct = rtrim(rtrim(number_format((float)$plan['admin_charge_percent'], 2, '.'
         <tr>
             <td><?= payout_statement_week_label($st) ?><?php if ($st['superseded_by']): ?><br><small>Historical / superseded</small><?php elseif ($st['history_id']): ?><br><small>Earlier historical payout</small><?php endif; ?></td><td><?= money($st['gross']) ?></td><td><?= money($st['net']) ?></td>
             <td><?php [$label, $style] = payout_statement_status($st); ?><?= badge($label, $style) ?>
-                <?php if (!empty($st['payout_reason']) || (!(int)$st['payout_done'] && $st['reason'])): ?><br><small><?= e($st['payout_reason'] ?: $st['reason']) ?></small><?php endif; ?></td>
+                <?php if (!empty($st['payout_reason']) || (!(int)$st['payout_done'] && $st['reason'])): ?><br><small><?= e(member_private_text($st['payout_reason'] ?: $st['reason'])) ?></small><?php endif; ?></td>
             <td><a class="btn btn-outline btn-sm" href="receipt.php?statement=<?= (int)$st['id'] ?>">View</a></td>
         </tr>
         <?php endforeach; ?>

@@ -2,6 +2,7 @@
 /** Payout → My Balance Payout: payout ledger (weekly closings + payment
  *  releases), balance summary, payout request form and history. */
 require_once __DIR__ . '/../includes/init.php';
+require_once __DIR__ . '/../includes/member_upline_privacy.php';
 require_once __DIR__ . '/../includes/payout_lib.php';
 $u = require_user();
 $plan = get_plan();
@@ -187,7 +188,7 @@ $adminFee = (float)$plan['admin_charge_percent'];
                 <td>
                     <?php [$statusLabel, $statusStyle] = payout_statement_status($st); ?>
                     <?= badge($statusLabel, $statusStyle) ?>
-                    <?php if (!empty($st['payout_reason']) || (!(int)$st['payout_done'] && $st['reason'])): ?><br><small style="color:#000"><?= e($st['payout_reason'] ?: $st['reason']) ?></small><?php endif; ?>
+                    <?php if (!empty($st['payout_reason']) || (!(int)$st['payout_done'] && $st['reason'])): ?><br><small style="color:#000"><?= e(member_private_text($st['payout_reason'] ?: $st['reason'])) ?></small><?php endif; ?>
                 </td>
                 <td><a class="btn btn-outline btn-sm" href="receipt.php?statement=<?= (int)$st['id'] ?>">⬇ Receipt</a></td>
             </tr>
@@ -217,7 +218,7 @@ $adminFee = (float)$plan['admin_charge_percent'];
                 <td><?= money($r['tds_amount']) ?></td>
                 <td><?= money($r['admin_charge']) ?></td>
                 <td><b><?= money($r['net_amount']) ?></b></td>
-                <td><?php [$label, $style] = payout_record_status($r); ?><?= badge($label, $style) ?><?php if ($r['reject_reason']): ?><br><small><?= e($r['reject_reason']) ?></small><?php endif; ?></td>
+                <td><?php [$label, $style] = payout_record_status($r); ?><?= badge($label, $style) ?><?php if ($r['reject_reason']): ?><br><small><?= e(member_private_text($r['reject_reason'])) ?></small><?php endif; ?></td>
                 <td><?= $r['paid_at'] ? dmy($r['paid_at'], true) : '—' ?></td>
             </tr>
             <?php endforeach; ?>

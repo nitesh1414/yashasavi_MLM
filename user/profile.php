@@ -185,12 +185,6 @@ $u = current_user(); // refreshed
             <div class="card-title">🌳 Network Position</div>
             <table class="kv-table" style="width:100%">
                 <tr><td>My User ID</td><td><b><?= e($u['username']) ?></b></td></tr>
-                <tr><td>Sponsor</td>
-                    <td><?php $sp = $u['sponsor_id'] ? q_row("SELECT username, full_name FROM users WHERE id = ?", [$u['sponsor_id']]) : null; ?>
-                        <?= $sp ? e($sp['username'] . ' — ' . $sp['full_name']) : '— (company / root)' ?></td></tr>
-                <tr><td>Placement Parent</td>
-                    <td><?php $pl = $u['placement_id'] ? q_row("SELECT username, full_name FROM users WHERE id = ?", [$u['placement_id']]) : null; ?>
-                        <?= $pl ? e($pl['username'] . ' — ' . $pl['full_name']) : '— (root)' ?></td></tr>
                 <tr><td>My Leg</td><td><?= $u['leg'] === 'L' ? badge('LEFT', 'info') : badge('RIGHT', 'warning') ?></td></tr>
             </table>
         </div>

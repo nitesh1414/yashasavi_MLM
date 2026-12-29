@@ -2,14 +2,16 @@
 /** Genealogy tree (user's own network) */
 require_once __DIR__ . '/../includes/init.php';
 require_once __DIR__ . '/../includes/tree_renderer.php';
+require_once __DIR__ . '/../includes/member_upline_privacy.php';
 $u = require_user();
+$uplineUsers = member_upline_users($u);
 
 $rootId = get_int('root', (int)$u['id']);
 $rootUser = $u;
 if ($rootId !== (int)$u['id']) {
     $candidate = q_row("SELECT * FROM users WHERE id = ?", [$rootId]);
     // only allow viewing own subtree
-    if (!$candidate || strpos($candidate['path'], $u['path']) !== 0) {
+    if (!$candidate || isset($uplineUsers[(int)$candidate['id']]) || strpos($candidate['path'], $u['path']) !== 0) {
         $candidate = null;
     }
     if ($candidate) {
@@ -35,7 +37,7 @@ require __DIR__ . '/../includes/dash_header.php';
             <a class="btn btn-light btn-sm" href="tree.php?root=<?= (int)$rootUser['id'] ?>">🔄 Refresh</a>
         </span>
     </div>
-    <?= render_binary_tree($rootUser, 0, 'tree.php', 'add-member.php') ?>
+    <?= render_binary_tree($rootUser, 0, 'tree.php', 'add-member.php', null, false, $uplineUsers) ?>
 </div>
 
 <?php require __DIR__ . '/../includes/dash_footer.php'; ?>

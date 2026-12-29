@@ -1,7 +1,9 @@
 <?php
 /** My team — placement downline by leg, or personally sponsored members. */
 require_once __DIR__ . '/../includes/init.php';
+require_once __DIR__ . '/../includes/member_upline_privacy.php';
 $u = require_user();
+$uplineUsers = member_upline_users($u);
 
 $type = get_str('type', 'all');
 if ($type === 'downline') { $type = 'all'; } // preserve existing links
@@ -35,9 +37,13 @@ if ($search !== '') {
     $params[] = '%' . $search . '%';
     $params[] = '%' . $search . '%';
 }
-$rows = q_all("SELECT u.id,u.username,u.full_name,u.mobile,u.path,u.is_active,u.status,u.self_bv,u.created_at,
-                      s.username AS sponsor_name FROM users u
-               LEFT JOIN users s ON s.id = u.sponsor_id WHERE $where ORDER BY u.id DESC", $params);
+$rows = q_all("SELECT u.id,u.username,u.full_name,u.mobile,u.path,u.is_active,u.status,u.self_bv,u.created_at
+               FROM users u WHERE $where ORDER BY u.id DESC", $params);
+// A directly sponsored member can also be an upline after a placement or
+// sponsor change. Keep that identity out of every member-facing team view.
+$rows = array_values(array_filter($rows, function ($row) use ($uplineUsers) {
+    return !isset($uplineUsers[(int)$row['id']]);
+}));
 
 $activeKey = 'team';
 $pageTitle = 'My Team';
@@ -72,7 +78,7 @@ require __DIR__ . '/../includes/dash_header.php';
         <table class="table table-dt team-list-table" style="width:100%">
             <thead>
             <tr>
-                <th>User</th><th>Name</th><th>Leg relative to you</th><th>Sponsor</th>
+                <th>User</th><th>Name</th><th>Leg relative to you</th>
                 <th>Self BV</th><th>Status</th><th>Joined</th>
             </tr>
             </thead>
@@ -85,7 +91,6 @@ require __DIR__ . '/../includes/dash_header.php';
                 <td><b><?= e($r['username']) ?></b></td>
                 <td><?= e($r['full_name']) ?><br><small style="color:#000"><?= e($r['mobile']) ?></small></td>
                 <td><?= $relativeLeg === 'L' ? badge('Left', 'info') : ($relativeLeg === 'R' ? badge('Right', 'warning') : badge('Outside downline', 'secondary')) ?></td>
-                <td><?= e($r['sponsor_name'] ?? '—') ?></td>
                 <td data-order="<?= (float)$r['self_bv'] ?>"><?= bv($r['self_bv']) ?></td>
                 <td>
                     <?= (int)$r['is_active'] ? badge('Active', 'success') : badge('Inactive', 'warning') ?>

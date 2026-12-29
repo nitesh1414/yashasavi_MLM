@@ -552,22 +552,26 @@ function output_csv($filename, $header, $rows)
  * @param array  $member       full users row of the new member
  * @param string $targetUrl    absolute URL to continue to on close
  * @param bool   $selfRegister true = member registered themselves (public form)
+ * @param bool   $showSponsor  true only on a guarded superadmin page
  * @return string HTML
  */
-function registration_success_popup(array $member, $targetUrl, $selfRegister = true)
+function registration_success_popup(array $member, $targetUrl, $selfRegister = true, $showSponsor = false)
 {
     $site = setting('site_name');
-    $sponsorTxt = 'Company Root';
-    if (!empty($member['sponsor_id'])) {
-        $sp = q_row("SELECT username, full_name FROM users WHERE id = ?", [(int)$member['sponsor_id']]);
-        if ($sp) {
-            $sponsorTxt = $sp['username'] . ' — ' . $sp['full_name'];
+    $sponsorTxt = null;
+    if ($showSponsor) {
+        $sponsorTxt = 'Company Root';
+        if (!empty($member['sponsor_id'])) {
+            $sp = q_row("SELECT username, full_name FROM users WHERE id = ?", [(int)$member['sponsor_id']]);
+            if ($sp) { $sponsorTxt = $sp['username'] . ' — ' . $sp['full_name']; }
         }
     }
     $uid = (string)$member['username'];
     $joined = !empty($member['created_at']) ? date('d M Y', strtotime($member['created_at'])) : date('d M Y');
     $target = (string)$targetUrl;
     $loginUrl = url('login.php');
+    $shareData = ['site' => $site, 'name' => $member['full_name'], 'uid' => $uid,
+        'joined' => $joined, 'login' => $loginUrl];
 
     ob_start();
     ?>
@@ -610,7 +614,7 @@ function registration_success_popup(array $member, $targetUrl, $selfRegister = t
             <div class="regpop-row"><span>Member Name</span><b><?= e($member['full_name']) ?></b></div>
             <div class="regpop-row"><span>User ID</span><b class="regpop-code" data-copy="<?= e($uid) ?>" title="Click to copy"><?= e($uid) ?> 📋</b></div>
             <div class="regpop-row"><span>Password</span><b class="regpop-code" data-copy="<?= e($uid) ?>" title="Click to copy"><?= e($uid) ?> 📋</b></div>
-            <div class="regpop-row"><span>Sponsor</span><b><?= e($sponsorTxt) ?></b></div>
+            <?php if ($showSponsor): ?><div class="regpop-row"><span>Sponsor</span><b><?= e($sponsorTxt) ?></b></div><?php endif; ?>
             <div class="regpop-row"><span>Joined</span><b><?= e($joined) ?></b></div>
         </div>
         <p class="regpop-note">📄 PAN/Aadhaar optional — upload anytime (Upload KYC)</p>
@@ -622,14 +626,7 @@ function registration_success_popup(array $member, $targetUrl, $selfRegister = t
 </div>
 <script>
 (function () {
-    var REG = <?= json_encode([
-        'site'    => $site,
-        'name'    => $member['full_name'],
-        'uid'     => $uid,
-        'sponsor' => $sponsorTxt,
-        'joined'  => $joined,
-        'login'   => $loginUrl,
-    ]) ?>;
+    var REG = <?= json_encode($shareData) ?>;
     var target = <?= json_encode($target) ?>;
     var overlay = document.getElementById('regpop-overlay');
     if (!overlay) { return; }
@@ -679,7 +676,6 @@ function registration_success_popup(array $member, $targetUrl, $selfRegister = t
             ['Member Name', REG.name],
             ['User ID', REG.uid],
             ['Password', REG.uid],
-            ['Sponsor', REG.sponsor],
             ['Joined', REG.joined]
         ];
         var H = headerH + titleH + rows.length * rowH + noteH + footH;
@@ -734,7 +730,6 @@ function registration_success_popup(array $member, $targetUrl, $selfRegister = t
             '\n\nMember Name: ' + REG.name +
             '\nUser ID: ' + REG.uid +
             '\nPassword: ' + REG.uid +
-            '\nSponsor: ' + REG.sponsor +
             '\nJoined: ' + REG.joined +
             '\n\nLogin: ' + REG.login;
     }

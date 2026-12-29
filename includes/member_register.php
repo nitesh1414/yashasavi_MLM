@@ -13,6 +13,8 @@
  *   member_register_render_form($f, $errors, $opts);
  */
 
+require_once __DIR__ . '/member_upline_privacy.php';
+
 function member_register_field_defaults()
 {
     return [
@@ -44,6 +46,7 @@ function member_register_sponsor_allowed($area, $actor, $sponsorRow)
     if ($area === 'superadmin') {
         return true;
     }
+    if (isset(member_upline_users($actor)[(int)$sponsorRow['id']])) { return false; }
     return (int)$sponsorRow['id'] === (int)$actor['id']
         || strpos($sponsorRow['path'], $actor['path']) === 0;
 }
@@ -72,21 +75,28 @@ function member_register_handle($opts)
         'from_tree' => get_str('ref') !== '',
     ];
 
+    // The member panel's position is selected by its tree link (or defaults
+    // to the member), not by a client-supplied sponsor field.
+    if ($opts['area'] === 'user' && $prefill['sponsor'] === '') {
+        $prefill['sponsor'] = $opts['actor']['username'];
+    }
     if ($prefill['sponsor'] !== '') {
         $sp = find_user($prefill['sponsor']);
         if (!$sp || !member_register_sponsor_allowed($opts['area'], $opts['actor'], $sp)) {
             flash('error', 'Invalid sponsor for this position.');
             redirect($opts['success_url']);
         }
-        $prefill['sponsor_name'] = $sp['full_name'];
-    } else {
-        $prefill['sponsor_name'] = '';
     }
 
     if (is_post()) {
         verify_csrf();
         foreach ($f as $k => $v) {
             $f[$k] = post_str($k, $v);
+        }
+        if ($opts['area'] === 'user') {
+            // Ignore a forged POST value; only the validated tree position (or
+            // the actor for a sidebar registration) can select the sponsor.
+            $f['sponsor'] = $prefill['sponsor'];
         }
         /* no password field at registration — the User ID becomes the first-time password */
 
@@ -163,12 +173,8 @@ function member_register_handle($opts)
             $errors[] = $msg;
         }
     } else {
-        /* Opened from the sidebar (no tree link): a distributor adds under
-         * themselves and picks the leg; the super admin picks everything. */
-        if ($opts['area'] === 'user' && $prefill['sponsor'] === '') {
-            $prefill['sponsor'] = $opts['actor']['username'];
-            $prefill['sponsor_name'] = $opts['actor']['full_name'];
-        }
+        /* A distributor's sidebar defaults to themselves; a tree link uses
+         * its validated position. The superadmin picks a sponsor freely. */
         $f['sponsor'] = $prefill['sponsor'];
         $f['leg'] = $prefill['leg'];
     }
@@ -183,7 +189,7 @@ function member_register_render_form($f, $errors, $prefill, $opts)
 {
     $STATES = member_register_states();
     $lockSponsor = !empty($opts['lock_sponsor']);
-    $sponsorRow = $f['sponsor'] !== '' ? find_user($f['sponsor']) : null;
+    $sponsorRow = $opts['area'] === 'superadmin' && $f['sponsor'] !== '' ? find_user($f['sponsor']) : null;
     ?>
     <?php if ($errors): ?>
         <div class="alert alert-danger">
@@ -197,15 +203,14 @@ function member_register_render_form($f, $errors, $prefill, $opts)
         <h3 class="mf-section">1️⃣ Position in Network</h3>
         <div class="form-grid2">
             <div class="form-group">
-                <label>Sponsor / Parent ID <?php if ($opts['area'] !== 'superadmin'): ?><span class="req">*</span><?php endif; ?></label>
-                <?php if ($lockSponsor): ?>
-                    <input class="form-control" type="text" value="<?= e($f['sponsor']) ?>" readonly tabindex="-1">
-                    <input type="hidden" name="sponsor" value="<?= e($f['sponsor']) ?>">
-                    <div class="form-hint" id="sponsor_name"><?= $sponsorRow ? '✓ ' . e($sponsorRow['full_name']) : '' ?></div>
+                <?php if ($opts['area'] === 'user'): ?>
+                    <label>Network position</label>
+                    <div class="form-hint"><?= !empty($prefill['from_tree']) ? 'Selected from your tree.' : 'Selected within your network.' ?></div>
                 <?php else: ?>
-                    <input class="form-control" type="text" name="sponsor" id="sponsor" <?= $opts['area'] === 'superadmin' ? '' : 'required' ?>
-                           value="<?= e($f['sponsor']) ?>" placeholder="<?= $opts['area'] === 'superadmin' ? 'Optional — empty places under company root' : 'e.g. YSH100001' ?>" data-sponsor-api="<?= e(url('api.php')) ?>">
-                    <div class="form-hint" id="sponsor_name"><?= $sponsorRow ? '✓ ' . e($sponsorRow['full_name']) : ($opts['area'] === 'superadmin' ? 'Leave empty to place the new member under the company root.' : '') ?></div>
+                    <label for="sponsor">Sponsor / Parent ID</label>
+                    <input class="form-control" type="text" name="sponsor" id="sponsor"
+                           value="<?= e($f['sponsor']) ?>" placeholder="Optional — empty places under company root" data-sponsor-api="<?= e(url('api.php')) ?>">
+                    <div class="form-hint" id="sponsor_name"><?= $sponsorRow ? '✓ ' . e($sponsorRow['full_name']) : 'Leave empty to place the new member under the company root.' ?></div>
                 <?php endif; ?>
             </div>
             <div class="form-group">
@@ -213,13 +218,13 @@ function member_register_render_form($f, $errors, $prefill, $opts)
                 <?php if ($lockSponsor && !empty($prefill['from_tree'])): ?>
                     <input class="form-control" type="text" value="<?= $f['leg'] === 'R' ? 'RIGHT' : 'LEFT' ?>" readonly tabindex="-1">
                     <input type="hidden" name="leg" value="<?= e($f['leg']) ?>">
-                    <div class="form-hint">Position comes from the tree link (first free slot of this leg under the sponsor).</div>
+                    <div class="form-hint">Position comes from the tree link (first free slot on this leg).</div>
                 <?php else: ?>
                     <select class="form-control" name="leg">
                         <option value="L" <?= $f['leg'] === 'L' ? 'selected' : '' ?>>LEFT</option>
                         <option value="R" <?= $f['leg'] === 'R' ? 'selected' : '' ?>>RIGHT</option>
                     </select>
-                    <div class="form-hint">Placed in the first free slot of this leg under the sponsor (spillover).</div>
+                    <div class="form-hint"><?= $opts['area'] === 'user' ? 'Placed in the first free slot of the chosen leg (spillover).' : 'Placed in the first free slot of this leg under the sponsor (spillover).' ?></div>
                 <?php endif; ?>
             </div>
         </div>

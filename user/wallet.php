@@ -1,6 +1,7 @@
 <?php
 /** E-wallet — balance + all transactions */
 require_once __DIR__ . '/../includes/init.php';
+require_once __DIR__ . '/../includes/member_upline_privacy.php';
 $u = require_user();
 $wallet = weekly_wallet_snapshot($u['id']);
 $u['wallet_balance'] = $wallet['wallet_balance'];
@@ -60,7 +61,7 @@ require __DIR__ . '/../includes/dash_header.php';
                     <?= $r['type'] === 'credit' ? '+' : '−' ?><?= money($r['amount']) ?></td>
                 <td><?= money($r['balance_after']) ?></td>
                 <td><?= badge(ucfirst($r['ref_type']), 'secondary') ?></td>
-                <td><small style="color:#000"><?= e($r['note']) ?></small></td>
+                <td><small style="color:#000"><?= e(member_private_text($r['note'])) ?></small></td>
             </tr>
             <?php endforeach; ?>
             </tbody>

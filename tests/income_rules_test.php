@@ -803,6 +803,13 @@ if ($scenario === 'first_match_storage') {
     catch (RuntimeException $ex) { test_check(strpos($ex->getMessage(), 'First-match income storage') !== false, 'incompatible evidence columns fail closed'); }
     test_eq(q_val('SELECT status FROM orders WHERE id=?', [$orderId]), 'pending', 'incompatible columns leave the order untouched');
     db()->exec('ALTER TABLE income_first_match_evidence MODIFY eligible TINYINT(1) NOT NULL');
+    db()->exec("ALTER TABLE income_first_match_evidence MODIFY source ENUM('observed') NOT NULL");
+    try { authorize_and_approve_order($orderId, 1); test_check(false, 'incomplete evidence source enum must reject approval'); }
+    catch (RuntimeException $ex) { test_check(strpos($ex->getMessage(), 'First-match income storage') !== false, 'incomplete evidence source enum fails closed'); }
+    try { income_preview_reconciliation(); test_check(false, 'incomplete evidence source enum must block reconciliation'); }
+    catch (RuntimeException $ex) { test_check(strpos($ex->getMessage(), 'First-match income storage') !== false, 'incomplete evidence source enum blocks historical preview'); }
+    test_eq(q_val('SELECT status FROM orders WHERE id=?', [$orderId]), 'pending', 'an incompatible source enum leaves the order untouched');
+    db()->exec("ALTER TABLE income_first_match_evidence MODIFY source ENUM('observed','reconciled') NOT NULL");
     db()->exec('ALTER TABLE income_first_match_evidence DROP PRIMARY KEY');
     try { authorize_and_approve_order($orderId, 1); test_check(false, 'evidence without a unique member key must reject approval'); }
     catch (RuntimeException $ex) { test_check(strpos($ex->getMessage(), 'First-match income storage') !== false, 'missing evidence primary key fails closed'); }

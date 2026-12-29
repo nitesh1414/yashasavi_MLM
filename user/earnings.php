@@ -1,6 +1,7 @@
 <?php
 /** Earnings statement — all commissions */
 require_once __DIR__ . '/../includes/init.php';
+require_once __DIR__ . '/../includes/member_upline_privacy.php';
 $u = require_user();
 
 $type = get_str('type');
@@ -66,7 +67,7 @@ require __DIR__ . '/../includes/dash_header.php';
                 ?></td>
                 <td><?= e($r['bv']) ?></td>
                 <td><b style="color:#000"><?= (float)$r['amount'] > 0 ? '+' : '' ?><?= money($r['amount']) ?></b></td>
-                <td><small style="color:#000"><?= e($r['note']) ?></small></td>
+                <td><small style="color:#000"><?= e(member_private_text($r['note'])) ?></small></td>
             </tr>
             <?php endforeach; ?>
             </tbody>

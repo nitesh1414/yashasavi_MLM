@@ -27,7 +27,7 @@ require __DIR__ . '/../includes/dash_header.php';
 <div class="card">
     <div class="card-title">
         ➕ Add New Member
-        <span class="right">New members are placed inside your own network — opened from a tree position, sponsor &amp; leg come preselected.</span>
+        <span class="right">New members are placed inside your own network. A tree link preselects the position and leg.</span>
     </div>
     <?php if ($regSuccess): ?>
         <?= registration_success_popup($regSuccess['member'], redirect_target($regSuccess['redirect']), false) ?>

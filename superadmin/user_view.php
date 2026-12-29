@@ -95,7 +95,7 @@ require __DIR__ . '/../includes/dash_header.php';
 
         <div class="card">
             <div class="card-title">🌳 Genealogy (below this user)</div>
-            <?= render_binary_tree($u, 2, 'tree.php') ?>
+            <?= render_binary_tree($u, 2, 'tree.php', 'add-member.php', null, true) ?>
         </div>
 
         <div class="card">

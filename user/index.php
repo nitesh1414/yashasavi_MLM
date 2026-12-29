@@ -1,6 +1,7 @@
 <?php
 /** Distributor dashboard */
 require_once __DIR__ . '/../includes/init.php';
+require_once __DIR__ . '/../includes/member_upline_privacy.php';
 require_once __DIR__ . '/../includes/member_dashboard.php';
 require_once __DIR__ . '/../includes/dashboard_milestones.php';
 require_once __DIR__ . '/../includes/rank_icons.php';
@@ -299,7 +300,7 @@ require __DIR__ . '/../includes/dash_header.php';
                 <tr><td>Payout status</td><td>
                     <?php [$statusLabel, $statusStyle] = payout_statement_status($latestStatement); ?>
                     <?= badge($statusLabel, $statusStyle) ?>
-                    <?php if (!empty($latestStatement['payout_reason']) || (!(int)$latestStatement['payout_done'] && $latestStatement['reason'])): ?><br><small><?= e($latestStatement['payout_reason'] ?: $latestStatement['reason']) ?></small><?php endif; ?>
+                    <?php if (!empty($latestStatement['payout_reason']) || (!(int)$latestStatement['payout_done'] && $latestStatement['reason'])): ?><br><small><?= e(member_private_text($latestStatement['payout_reason'] ?: $latestStatement['reason'])) ?></small><?php endif; ?>
                 </td></tr>
             </table>
             <?php if (!(int)$latestStatement['payout_done']): ?><p class="form-hint">No request was created; any displayed deductions were not applied.</p><?php endif; ?>
@@ -346,7 +347,7 @@ require __DIR__ . '/../includes/dash_header.php';
             <table class="kv-table" style="width:100%">
                 <?php foreach ($recentTx as $t): ?>
                 <tr>
-                    <td><?= dmy($t['created_at']) ?><br><small style="color:#000"><?= e($t['note']) ?></small></td>
+                    <td><?= dmy($t['created_at']) ?><br><small style="color:#000"><?= e(member_private_text($t['note'])) ?></small></td>
                     <td style="text-align:right;color:#000;font-weight:400">
                         <?= $t['type'] === 'credit' ? '+' : '−' ?><?= money($t['amount']) ?>
                     </td>
