@@ -48,12 +48,10 @@ require __DIR__ . '/../includes/dash_header.php';
 ?>
 <div class="card">
     <div class="card-title">📋 Reconciliation audit #<?= (int)$id ?><span class="right"><a class="btn btn-light btn-sm" href="income_recalculate.php">← Preview &amp; runs</a></span></div>
-    <p>Applied <?= e(dmy($run['created_at'], true)) ?> by <?= e($run['admin_name'] ?: ('admin #' . $run['admin_id'])) ?>.
-       Original commissions, transactions and payouts remain in their ledgers. Adjustments reference this run in their notes.</p>
+    <p>Applied <?= e(dmy($run['created_at'], true)) ?> by <?= e($run['admin_name'] ?: ('admin #' . $run['admin_id'])) ?>.</p>
     <p><b>Members:</b> <?= (int)($stats['members'] ?? 0) ?> · <b>Credits:</b> <?= money($stats['credits'] ?? 0) ?> ·
        <b>Debits:</b> <?= money($stats['debits'] ?? 0) ?> · <b>Net:</b> <?= money($stats['net'] ?? 0) ?></p>
-    <p class="form-hint">Snapshot SHA-256: <code><?= e($run['snapshot_hash']) ?></code> · Algorithm: <?= e($recordedPlan['algorithm'] ?? 'unknown') ?>.
-       The complete saved plan, ranks and per-member before/after state are retained in the reconciliation audit tables.</p>
+    <p class="panel-status">Snapshot SHA-256: <code><?= e($run['snapshot_hash']) ?></code> · Algorithm: <?= e($recordedPlan['algorithm'] ?? 'unknown') ?></p>
 </div>
 <div class="card">
     <div class="card-title">Member adjustments <span class="right"><a class="btn btn-light btn-sm" href="income_recalculation_run.php?id=<?= (int)$id ?>&amp;export=1">⬇ Download audit CSV</a></span></div>

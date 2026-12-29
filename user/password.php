@@ -37,7 +37,7 @@ require __DIR__ . '/../includes/dash_header.php';
             <input class="form-control" type="password" name="current" required></div>
         <div class="form-group"><label>New Password</label>
             <input class="form-control" type="password" name="new" required>
-            <div class="form-hint">Minimum 8 characters with letters and numbers.</div></div>
+            <div class="form-hint panel-status">Minimum 8 characters with letters and numbers.</div></div>
         <div class="form-group"><label>Confirm New Password</label>
             <input class="form-control" type="password" name="new2" required></div>
         <button class="btn btn-primary" type="submit">Update Password</button>

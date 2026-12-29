@@ -160,7 +160,7 @@ require __DIR__ . '/../includes/dash_header.php';
                 <label for="rank-icon">Rank image (optional)</label>
                 <?php if ($currentImage): ?><div style="margin:6px 0"><img src="<?= e($currentImage) ?>" alt="Current rank image" width="64" height="64" style="object-fit:contain"></div><?php endif; ?>
                 <input id="rank-icon" class="form-control" type="file" name="icon_image" accept="image/jpeg,image/png,image/gif,image/webp">
-                <p class="form-hint">JPG, PNG, GIF or WebP; up to <?= e(min((int)MAX_UPLOAD_MB, 5)) ?> MB and 2048 × 2048 pixels. Images are saved as PNG. Upload a file to replace the current image.</p>
+                <p class="form-hint panel-status">JPG, PNG, GIF or WebP · max <?= e(min((int)MAX_UPLOAD_MB, 5)) ?> MB · max 2048 × 2048 pixels</p>
                 <?php if ($editRank && !empty($editRank['icon_image'])): ?><label><input type="checkbox" name="remove_icon" value="1"> Remove current image</label><?php endif; ?>
             </div>
             <?php endif; ?>

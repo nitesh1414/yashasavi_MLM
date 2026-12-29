@@ -18,8 +18,8 @@ if (!/^yash_test_[a-z0-9_]+$/.test(dbName) || process.env.YASH_TEST_ALLOW_WRITES
     || !parsed || !['127.0.0.1', 'localhost', '[::1]'].includes(parsed.hostname)) {
   throw new Error('Refusing to run without a disposable yash_test_* DB, loopback test URL and YASH_TEST_ALLOW_WRITES=1.');
 }
-const db = await mysql.createConnection({ host: process.env.DB_HOST || '127.0.0.1', user: process.env.DB_USER || 'root',
-  password: process.env.DB_PASS || '', database: dbName });
+const db = await mysql.createConnection({ host: process.env.DB_HOST || '127.0.0.1', port: Number(process.env.DB_PORT || 3306),
+  user: process.env.DB_USER || 'root', password: process.env.DB_PASS || '', database: dbName });
 const marker = 'Panel Theme Test ' + randomBytes(6).toString('hex');
 let browser, markerId, checks = 0;
 function check(ok, message) {

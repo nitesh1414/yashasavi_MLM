@@ -58,7 +58,7 @@ require __DIR__ . '/../includes/dash_header.php';
                 <tr><td>Payment Mode</td><td><?= e(['wallet' => 'Wallet', 'bank_transfer' => 'Bank Transfer / UPI', 'online' => 'Online', 'cash' => 'Cash'][$order['payment_mode']] ?? ucfirst(str_replace('_', ' ', $order['payment_mode']))) ?></td></tr>
                 <tr><td>Payment Status</td><td><?= status_badge($order['payment_status']) ?>
                     <?php if ($order['payment_mode'] === 'cash' && $order['payment_status'] === 'pending' && $order['status'] === 'pending'): ?>
-                    <br><small style="color:#a67c00">Pay the cash amount to the company / your distributor — the order is processed after the company authorizes your payment.</small>
+                    <br><small style="color:#a67c00">Payment authorization pending.</small>
                     <?php endif; ?></td></tr>
                 <tr><td>Txn Reference</td><td><?= e($order['txn_ref'] ?: '—') ?></td></tr>
                 <tr><td>Status</td><td><?= status_badge($order['status']) ?></td></tr>

@@ -59,6 +59,9 @@ privacy_check(member_private_text('Sponsor income — Personally sponsored membe
     === 'A personally sponsored member completed joining BV.', 'system commission notes use a fixed identity-free summary');
 privacy_check(member_private_text('Payout request RPT100000 rejected — amount refunded to wallet')
     === 'Payout request rejected; amount refunded to wallet.', 'refund notes retain their meaning without variable identifiers');
+privacy_check(member_private_text('Weekly payout report #42 marked paid manually') === 'Weekly payout report marked paid.'
+    && member_private_text('Weekly payout report #42 marked paid') === 'Weekly payout report marked paid.',
+    'manual and ordinary payout notes use an identity-free payment summary');
 foreach (['Former sponsor YSH100123', 'Alias in an old language: आशा', 'Private contact: 9999988888', "bad byte \xFF"] as $text) {
     privacy_check(member_private_text($text) === 'Details available from support.', 'unknown or malformed free text is not copied to the member');
 }

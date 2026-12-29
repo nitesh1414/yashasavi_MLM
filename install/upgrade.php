@@ -143,7 +143,7 @@ function ug_needs_upgrade($pdo)
               'weekly_payout_plan_history', 'weekly_payout_generations', 'weekly_payout_qualifications',
               'weekly_payout_regenerations', 'weekly_payout_regeneration_rows',
               'weekly_payout_regeneration_qualifications', 'weekly_payout_reservation_archive',
-              'weekly_payout_statement_hides', 'dashboard_milestones', 'reward_delivery_events', 'reward_delivery_status'] as $table) {
+              'weekly_payout_statement_hides', 'weekly_payout_manual_confirmations', 'dashboard_milestones', 'reward_delivery_events', 'reward_delivery_status'] as $table) {
         if (!ug_table_exists($table)) { return true; }
     }
     if (reward_delivery_1858_needs_upgrade()) { return true; }

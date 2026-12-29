@@ -232,9 +232,9 @@ require __DIR__ . '/../includes/dash_header.php';
 
             <h4 style="font-size:14px;margin:14px 0 10px">Payment Method</h4>
             <label class="form-check"><input type="radio" name="payment_mode" value="cash" checked>
-                <span><b>💵 Cash</b> — pay cash to the company / your distributor on delivery or pickup. The company will <b>authorize your payment</b>, after which the order is processed.</span></label>
+                <span><b>💵 Cash</b> · authorization required</span></label>
             <label class="form-check"><input type="radio" name="payment_mode" value="bank_transfer">
-                <span><b>🏦 Bank Transfer / UPI</b> — transfer <?= money($totalDp) ?> to the company account, then enter your transaction reference. Order is verified by the company.</span></label>
+                <span><b>🏦 Bank Transfer / UPI</b> · <?= money($totalDp) ?> · reference required</span></label>
             <label class="form-check"><input type="radio" name="payment_mode" value="wallet">
                 <span><b>E-Wallet</b> — available to spend <?= money($spendable) ?> (<?= money($reserved) ?> reserved for weekly payouts)</span></label>
             <div class="form-group" style="margin-top:10px">

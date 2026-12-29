@@ -783,3 +783,12 @@ table.dataTable td.dataTables_empty { text-align: center; padding: 26px; color: 
     .reward-delivery-table td:last-child .btn { white-space: nowrap; overflow-wrap: normal; }
     .reward-delivery-table .badge { max-width: none; }
 }
+
+/* The member and superadmin panels keep controls, labels, status and
+   validation visible while suppressing explanatory copy. CMS is unchanged. */
+body.area-user .panel-description,
+body.area-superadmin .panel-description,
+body.area-user .form-hint:not(.panel-status):not(#sponsor_name):not([data-delivery-fallback]):not(dt),
+body.area-superadmin .form-hint:not(.panel-status):not(#sponsor_name):not([data-delivery-fallback]):not(dt) {
+    display: none !important;
+}

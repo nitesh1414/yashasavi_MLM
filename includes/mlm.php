@@ -699,6 +699,7 @@ function payout_entitlement_difference($userId, $upto = null, $lock = false, $th
  * original held/debited accounting. */
 require_once __DIR__ . '/weekly_payouts.php';
 require_once __DIR__ . '/weekly_payout_visibility.php';
+require_once __DIR__ . '/weekly_payout_manual.php';
 
 /** Protect payout spreadsheet exports from member-supplied formula cells. */
 function payout_csv_rows(array $rows)
@@ -751,9 +752,17 @@ function payout_record_status(array $row)
     $status = $row['payout_status'] ?? $row['status'] ?? null;
     $report = $row['report_status'] ?? null;
     $reservation = $row['reservation_status'] ?? null;
+    // A legacy manual confirmation has no reservation: its request was
+    // already held, or was settled directly after verifying available funds.
+    if (!empty($row['manual_paid']) && $status === 'paid'
+        && ($reservation === 'paid' || ($reservation === null && $report === null))) {
+        return ['Paid · Manual', 'success'];
+    }
     if ($report !== null || $reservation !== null) {
         if ($reservation === 'released' && $status === 'rejected') { return ['Unpaid · released', 'warning']; }
-        if ($reservation === 'paid' && $status === 'paid') { return ['Paid', 'success']; }
+        if ($reservation === 'paid' && $status === 'paid') {
+            return !empty($row['manual_paid']) ? ['Paid · Manual', 'success'] : ['Paid', 'success'];
+        }
         if ($reservation === 'reserved' && $status === 'pending') {
             if ($report === 'unpaid') { return ['Unpaid', 'warning']; }
             if ($report === 'in_process') { return ['In Process', 'info']; }
@@ -781,27 +790,33 @@ function payout_statement_status(array $row)
 /** Statement snapshots with the linked request's current status. */
 function payout_statement_rows($statementId)
 {
-    return q_all("SELECT r.*, p.status AS payout_status, p.paid_at AS payout_paid_at, p.reject_reason AS payout_reason,
+    return q_all("SELECT r.*, CASE WHEN m.row_id IS NOT NULL THEN 1 ELSE r.payout_done END AS payout_done,
+                         COALESCE(r.payout_id,m.payout_id) AS payout_id, (m.row_id IS NOT NULL) AS manual_paid,
+                         p.status AS payout_status, p.paid_at AS payout_paid_at, p.reject_reason AS payout_reason,
                          COALESCE(w.status, CASE WHEN successor.source_status IN ('unpaid','in_process','paid') THEN successor.source_status END) AS report_status, wr.status AS reservation_status,
                          qual.self_bv AS cutoff_self_bv,qual.observed_at AS cutoff_observed_at,
                          qual.observation_source AS cutoff_observation_source,qual.bv_log_id AS cutoff_bv_log_id,
                          qual.green_threshold AS cutoff_green_threshold,qual.threshold_source AS cutoff_threshold_source,
                          qual.qualification_rule AS cutoff_qualification_rule
                   FROM payout_statement_rows r
-                  LEFT JOIN payouts p ON p.id = r.payout_id AND p.user_id = r.user_id
+                  LEFT JOIN weekly_payout_manual_confirmations m ON m.row_id=r.id AND m.statement_id=r.statement_id
+                       AND (r.payout_id IS NULL OR m.payout_id=r.payout_id)
+                  LEFT JOIN payouts p ON p.id = COALESCE(r.payout_id,m.payout_id) AND p.user_id = r.user_id
                   LEFT JOIN weekly_payout_runs w ON w.statement_id=r.statement_id
                   LEFT JOIN weekly_payout_generations successor ON successor.source_statement_id=r.statement_id
                   LEFT JOIN weekly_payout_qualifications qual ON qual.statement_id=r.statement_id AND qual.user_id=r.user_id
-                  LEFT JOIN weekly_payout_reservations wr ON wr.payout_id=r.payout_id AND wr.user_id=r.user_id AND wr.statement_id=r.statement_id
+                  LEFT JOIN weekly_payout_reservations wr ON wr.payout_id=COALESCE(r.payout_id,m.payout_id) AND wr.user_id=r.user_id AND wr.statement_id=r.statement_id
                   LEFT JOIN weekly_payout_regeneration_rows history ON history.row_id=r.id
-                  WHERE r.statement_id = ? AND history.row_id IS NULL ORDER BY r.payout_done DESC, r.username ASC", [(int)$statementId]);
+                  WHERE r.statement_id = ? AND history.row_id IS NULL ORDER BY payout_done DESC, r.username ASC", [(int)$statementId]);
 }
 
 /** The rows before a regeneration remain attached to the same statement and
  * can be inspected as a read-only audit, never as a new payment instruction. */
 function payout_statement_history_rows($historyId)
 {
-    return q_all("SELECT r.*, p.status AS payout_status, p.paid_at AS payout_paid_at, p.reject_reason AS payout_reason,
+    return q_all("SELECT r.*, CASE WHEN m.row_id IS NOT NULL THEN 1 ELSE r.payout_done END AS payout_done,
+                         COALESCE(r.payout_id,m.payout_id) AS payout_id, (m.row_id IS NOT NULL) AS manual_paid,
+                         p.status AS payout_status, p.paid_at AS payout_paid_at, p.reject_reason AS payout_reason,
                          link.payout_status_at_regen,link.payout_paid_at_regen,link.payout_processed_by_regen,link.payout_reason_at_regen,
                          CASE WHEN h.previous_status IN ('unpaid','in_process','paid') THEN h.previous_status END AS report_status,
                          ar.status AS reservation_status,ar.prior_reservation_status,
@@ -812,10 +827,12 @@ function payout_statement_history_rows($historyId)
                   FROM weekly_payout_regenerations h
                   JOIN weekly_payout_regeneration_rows link ON link.regeneration_id=h.id
                   JOIN payout_statement_rows r ON r.id=link.row_id AND r.statement_id=h.statement_id
-                  LEFT JOIN payouts p ON p.id=r.payout_id AND p.user_id=r.user_id
-                  LEFT JOIN weekly_payout_reservation_archive ar ON ar.payout_id=r.payout_id AND ar.regeneration_id=h.id
+                  LEFT JOIN weekly_payout_manual_confirmations m ON m.row_id=r.id AND m.statement_id=r.statement_id
+                       AND (r.payout_id IS NULL OR m.payout_id=r.payout_id)
+                  LEFT JOIN payouts p ON p.id=COALESCE(r.payout_id,m.payout_id) AND p.user_id=r.user_id
+                  LEFT JOIN weekly_payout_reservation_archive ar ON ar.payout_id=COALESCE(r.payout_id,m.payout_id) AND ar.regeneration_id=h.id
                   LEFT JOIN weekly_payout_regeneration_qualifications qual ON qual.regeneration_id=h.id AND qual.user_id=r.user_id
-                  WHERE h.id=? ORDER BY r.payout_done DESC,r.username ASC,r.id ASC", [(int)$historyId]);
+                  WHERE h.id=? ORDER BY payout_done DESC,r.username ASC,r.id ASC", [(int)$historyId]);
 }
 
 /** At most one entry per statement. Prefer the current row; if the member
@@ -823,7 +840,9 @@ function payout_statement_history_rows($historyId)
 function member_payout_statements($userId, $limit = 0)
 {
     $limitSql = (int)$limit > 0 ? ' LIMIT ' . (int)$limit : '';
-    $statements = q_all("SELECT s.*, r.payout_done, r.payout_id, r.gross, r.tds, r.admin_charge, r.net,
+    $statements = q_all("SELECT s.*, CASE WHEN m.row_id IS NOT NULL THEN 1 ELSE r.payout_done END AS payout_done,
+                         COALESCE(r.payout_id,m.payout_id) AS payout_id, (m.row_id IS NOT NULL) AS manual_paid,
+                         r.gross, r.tds, r.admin_charge, r.net,
                          r.reason, r.kyc_status, r.bank_ok, p.status AS payout_status, p.paid_at AS payout_paid_at,
                          p.reject_reason AS payout_reason, history.regeneration_id AS history_id,old.statement_json AS history_statement_json,
                          CASE WHEN history.row_id IS NOT NULL THEN
@@ -833,14 +852,16 @@ function member_payout_statements($userId, $limit = 0)
                          COALESCE(successor.statement_id,CASE WHEN period_run.status<>'legacy' AND period_run.statement_id<>s.id THEN period_run.statement_id END) AS superseded_by
                   FROM payout_statement_rows r
                   JOIN payout_statements s ON s.id = r.statement_id
-                  LEFT JOIN payouts p ON p.id = r.payout_id AND p.user_id = r.user_id
+                  LEFT JOIN weekly_payout_manual_confirmations m ON m.row_id=r.id AND m.statement_id=r.statement_id
+                       AND (r.payout_id IS NULL OR m.payout_id=r.payout_id)
+                  LEFT JOIN payouts p ON p.id = COALESCE(r.payout_id,m.payout_id) AND p.user_id = r.user_id
                   LEFT JOIN weekly_payout_runs w ON w.statement_id=s.id
                   LEFT JOIN weekly_payout_runs period_run ON period_run.period_end=s.period_date
                   LEFT JOIN weekly_payout_generations successor ON successor.source_statement_id=s.id
                   LEFT JOIN weekly_payout_regeneration_rows history ON history.row_id=r.id
                   LEFT JOIN weekly_payout_regenerations old ON old.id=history.regeneration_id
-                  LEFT JOIN weekly_payout_reservations wr ON wr.payout_id=r.payout_id AND wr.user_id=r.user_id AND wr.statement_id=r.statement_id
-                  LEFT JOIN weekly_payout_reservation_archive ar ON ar.payout_id=r.payout_id AND ar.user_id=r.user_id AND ar.statement_id=r.statement_id
+                  LEFT JOIN weekly_payout_reservations wr ON wr.payout_id=COALESCE(r.payout_id,m.payout_id) AND wr.user_id=r.user_id AND wr.statement_id=r.statement_id
+                  LEFT JOIN weekly_payout_reservation_archive ar ON ar.payout_id=COALESCE(r.payout_id,m.payout_id) AND ar.user_id=r.user_id AND ar.statement_id=r.statement_id
                   WHERE r.user_id = ? AND r.id=(
                       SELECT r2.id FROM payout_statement_rows r2
                       LEFT JOIN weekly_payout_regeneration_rows h2 ON h2.row_id=r2.id
@@ -863,12 +884,14 @@ function member_payout_statements($userId, $limit = 0)
 function payout_report_rows($runTs)
 {
     return q_all("SELECT p.*, u.username, u.full_name, u.mobile, COALESCE(wr.statement_id,ar.statement_id) AS weekly_statement_id,
+                         (m.payout_id IS NOT NULL) AS manual_paid,
                          COALESCE(wr.status,ar.status) AS reservation_status,ar.regeneration_id AS history_id,
                          CASE WHEN ar.payout_id IS NOT NULL THEN
                              CASE WHEN old.previous_status IN ('unpaid','in_process','paid') THEN old.previous_status END
                            ELSE COALESCE(w.status,CASE WHEN successor.source_status IN ('unpaid','in_process','paid') THEN successor.source_status END) END AS report_status,
                          successor.statement_id AS superseded_by,g.source_statement_id
                   FROM payouts p JOIN users u ON u.id = p.user_id
+                  LEFT JOIN weekly_payout_manual_confirmations m ON m.payout_id=p.id
                   LEFT JOIN weekly_payout_reservations wr ON wr.payout_id=p.id
                   LEFT JOIN weekly_payout_reservation_archive ar ON ar.payout_id=p.id
                   LEFT JOIN weekly_payout_regenerations old ON old.id=ar.regeneration_id

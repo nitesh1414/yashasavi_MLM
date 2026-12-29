@@ -81,7 +81,7 @@ try {
   // remain, but the evidence and in-place regeneration tables are absent.
   const newTables = ['weekly_payout_reservation_archive','weekly_payout_regeneration_qualifications',
     'weekly_payout_regeneration_rows','weekly_payout_regenerations'];
-  for (const table of ['income_first_match_evidence','weekly_payout_statement_hides',...newTables,'weekly_payout_qualifications','weekly_payout_generations','weekly_payout_plan_history','weekly_payout_bv_baselines']) {
+  for (const table of ['income_first_match_evidence','weekly_payout_manual_confirmations','weekly_payout_statement_hides',...newTables,'weekly_payout_qualifications','weekly_payout_generations','weekly_payout_plan_history','weekly_payout_bv_baselines']) {
     await db.query('DROP TABLE `' + table + '`');
   }
   // A pre-1.8.64 pending bonus has a placement parent but no recorded sponsor.
@@ -93,8 +93,8 @@ try {
   const before = await financialState();
   const sql = await readFile(path.join(root,'DATABASE_CHANGES.sql'),'utf8');
   await db.query(sql); // Execute the entire developer handoff, not an extracted subset.
-  const count = await value("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND ENGINE='InnoDB' AND TABLE_NAME IN ('weekly_payout_bv_baselines','weekly_payout_plan_history','weekly_payout_generations','weekly_payout_qualifications','weekly_payout_regenerations','weekly_payout_regeneration_rows','weekly_payout_regeneration_qualifications','weekly_payout_reservation_archive','weekly_payout_statement_hides')");
-  check(+count === 9 && equal(await financialState(),before), 'the complete SQL handoff creates evidence, history and visibility tables without rewriting existing business data');
+  const count = await value("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND ENGINE='InnoDB' AND TABLE_NAME IN ('weekly_payout_bv_baselines','weekly_payout_plan_history','weekly_payout_generations','weekly_payout_qualifications','weekly_payout_regenerations','weekly_payout_regeneration_rows','weekly_payout_regeneration_qualifications','weekly_payout_reservation_archive','weekly_payout_statement_hides','weekly_payout_manual_confirmations')");
+  check(+count === 10 && equal(await financialState(),before), 'the complete SQL handoff creates evidence, history, visibility and manual confirmation tables without rewriting existing business data');
   const noFlag = await runPhp(`$argv=['cron/weekly_payout_baseline.php']; require ${JSON.stringify(root + '/cron/weekly_payout_baseline.php')};`);
   check(noFlag.status !== 0 && +(await value('SELECT COUNT(*) FROM weekly_payout_bv_baselines')) === 0, 'the standalone capture requires explicit confirmation');
   const output = await runPhpOk(`$argv=['cron/weekly_payout_baseline.php','--capture']; require ${JSON.stringify(root + '/cron/weekly_payout_baseline.php')};`);
@@ -147,6 +147,18 @@ try {
   await db.query(sql);
   check(+(await value('SELECT COUNT(*) FROM income_first_match_evidence')) === 0 && equal(await financialState(),before),
     'repeating the 1.8.64 handoff never fabricates evidence or changes income records');
+  // Direct 1.8.67 -> 1.8.68 must add only an empty manual-payment audit table.
+  await db.query('DROP TABLE weekly_payout_manual_confirmations');
+  await db.query(sql);
+  const manualSchema = await one("SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='weekly_payout_manual_confirmations'");
+  const manualUnique = await value("SELECT COUNT(DISTINCT INDEX_NAME) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='weekly_payout_manual_confirmations' AND INDEX_NAME='uq_weekly_manual_payout' AND NON_UNIQUE=0");
+  const manualPrior = await value("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='weekly_payout_manual_confirmations' AND COLUMN_NAME='prior_state_json'");
+  check(manualSchema && manualSchema.ENGINE === 'InnoDB' && +manualUnique === 1 && +manualPrior === 1
+      && +(await value('SELECT COUNT(*) FROM weekly_payout_manual_confirmations')) === 0 && equal(await financialState(),before),
+    'direct 1.8.67 upgrade adds an empty transactional manual audit without changing payouts or wallets');
+  await db.query(sql);
+  check(+(await value('SELECT COUNT(*) FROM weekly_payout_manual_confirmations')) === 0 && equal(await financialState(),before),
+    'repeating the 1.8.68 handoff does not record any payments');
   const processed = JSON.parse(await runPhpOk(`define('YASH_CLI',true); require ${JSON.stringify(root + '/includes/init.php')};
     $paid=process_weekly_payout_report(${+setup.statement},'paid',1);
     $revision=regenerate_weekly_payout_report(${+setup.statement},1);

@@ -34,7 +34,9 @@ $requestable = min($eligible, $spendable);
 $bankComplete = trim((string)$u['bank_name']) !== '' && trim((string)$u['bank_account_no']) !== '' && trim((string)$u['bank_ifsc']) !== '';
 $kycComplete = $u['kyc_status'] === 'verified';
 $myStatements = member_payout_statements($u['id']);
-$rows = q_all("SELECT p.*, COALESCE(wr.status,ar.status) AS reservation_status, w.status AS report_status FROM payouts p
+$rows = q_all("SELECT p.*, (m.payout_id IS NOT NULL) AS manual_paid,
+                      COALESCE(wr.status,ar.status) AS reservation_status, w.status AS report_status FROM payouts p
+               LEFT JOIN weekly_payout_manual_confirmations m ON m.payout_id=p.id
                LEFT JOIN weekly_payout_reservations wr ON wr.payout_id=p.id
                LEFT JOIN weekly_payout_reservation_archive ar ON ar.payout_id=p.id
                LEFT JOIN weekly_payout_runs w ON w.statement_id=COALESCE(wr.statement_id,ar.statement_id)
@@ -65,11 +67,10 @@ $adminFee = (float)$plan['admin_charge_percent'];
 
 <?php if (!$kycComplete || !$bankComplete): ?>
 <div class="alert alert-warning">
-    ⚠️ <b>Your payout will not be done</b> until your details are completed:
-    <?= !$kycComplete ? '<b>KYC not completed</b> (status: ' . e(ucfirst($u['kyc_status'])) . ')' : '' ?>
+    ⚠️ <?= !$kycComplete ? '<b>KYC not completed</b> (status: ' . e(ucfirst($u['kyc_status'])) . ')' : '' ?>
     <?= !$kycComplete && !$bankComplete ? ' · ' : '' ?>
     <?= !$bankComplete ? '<b>Bank details not completed</b>' : '' ?>
-    — update them in your <a href="profile.php">profile</a>. Unpaid eligible income can be included in a later report when the requirements are met.
+    — update your <a href="profile.php">profile</a>.
 </div>
 <?php endif; ?>
 
@@ -109,14 +110,14 @@ $adminFee = (float)$plan['admin_charge_percent'];
 <div class="two-col">
     <div class="card">
         <div class="card-title">🏦 Request a Payout</div>
-        <p style="font-size:12.5px;color:var(--ink-soft)">
+        <p class="panel-description" style="font-size:12.5px;color:var(--ink-soft)">
             Payable income = <b>Direct Sponsor Income + Matching Pair Income + First-Match Bonus + Rank Rewards</b>;
             first-match totals include retained legacy credits, and rank achievements are credited to your wallet and are payable.
         </p>
         <?php if ($requestable < (float)$plan['payout_min']): ?>
             <div class="alert alert-warning">
-                You need at least <b><?= money($plan['payout_min']) ?></b> of unallocated eligible income and available wallet funds to request a payout.
-                Additional eligible income: <b><?= money($eligible) ?></b>; available wallet: <b><?= money($spendable) ?></b>.
+                Minimum request: <b><?= money($plan['payout_min']) ?></b> · Eligible income: <b><?= money($eligible) ?></b> ·
+                Available wallet: <b><?= money($spendable) ?></b>
             </div>
         <?php else: ?>
         <form method="post">
@@ -133,11 +134,9 @@ $adminFee = (float)$plan['admin_charge_percent'];
                 <tr><td>Admin charge (<?= e($adminFee) ?>%)</td><td id="admin-row">—</td></tr>
                 <tr><td><b>Net payable to bank</b></td><td id="net-row"><b>—</b></td></tr>
             </table>
-            <p class="form-hint" style="margin-bottom:12px">
-                The company uses your registered bank details to arrange a payout separately:
-                <b><?= e($u['bank_name'] ?: '— not set —') ?></b>
-                (<?= e(mask_acct($u['bank_account_no'])) ?>). Update it in your
-                <a href="profile.php">profile</a> if needed.
+            <p class="panel-status" style="margin-bottom:12px">
+                Registered bank: <b><?= e($u['bank_name'] ?: '— not set —') ?></b>
+                (<?= e(mask_acct($u['bank_account_no'])) ?>) · <a href="profile.php">Update</a>
             </p>
             <button class="btn btn-primary" type="submit">💸 Submit Payout Request</button>
         </form>
@@ -150,7 +149,6 @@ $adminFee = (float)$plan['admin_charge_percent'];
             <tr><td>Minimum request</td><td><?= money($plan['payout_min']) ?></td></tr>
             <tr><td>TDS deduction</td><td><?= e($tds) ?>%</td></tr>
             <tr><td>Admin / processing charge</td><td><?= e($adminFee) ?>%</td></tr>
-            <tr><td>Weekly payout statement</td><td>Generated on <b>Sunday</b> after the completed Sunday–Saturday week, in <?= e(APP_TIMEZONE) ?>, when the server scheduler runs.</td></tr>
         </table>
         <p class="form-hint" style="margin-top:10px">
             Weekly amounts are reserved without reducing your balance and cannot be spent. They are deducted once when marked Paid.

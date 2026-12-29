@@ -25,6 +25,8 @@ super-admin MLM management console, in one self-contained PHP + MySQL codebase w
 - Profile (personal / bank / KYC) and password management
 - Sponsor and upline identities are hidden in the member panel; superadmins
   retain full relationship visibility
+- Member and superadmin panels suppress descriptive copy while keeping labels,
+  transaction statuses, validation and important safety confirmations visible
 
 **CMS admin** (`admin/`)
 - Pages (CKEditor WYSIWYG, SEO fields, menu ordering), Products (images, MRP/DP/BV,
@@ -41,8 +43,8 @@ super-admin MLM management console, in one self-contained PHP + MySQL codebase w
 - Commission ledger with filters + CSV export
 - Weekly payout reports automatically generated on superadmin visits from Monday,
   with Saturday green-ID / 3,000-Self-BV qualification, reservation-safe wallets,
-  audited outstanding-only regeneration, dependency-reviewed reversible hiding and
-  CSV export; manual/legacy requests are handled individually
+  audited regeneration, reversible hiding, CSV export and externally confirmed
+  **Pay All Manually** for every funded report row
 - E-wallets: full transaction ledger + manual credit/debit adjustments
 - MLM plan settings (joining BV, sponsor rate, pair unit and rate, direct-sponsor first-match
   percentage, points, TDS, admin charge and payout minimum)
@@ -124,9 +126,10 @@ are unchanged and remain available to superadmins. Registration success share ca
 also omit sponsor details.
 
 Versions 1.8.65 through 1.8.67 add no database migration when upgrading from
-1.8.64. Earlier installations still require the applicable schema upgrades and
-precautions in [DATABASE_CHANGES.sql](DATABASE_CHANGES.sql); deploy the complete
-code together.
+1.8.64. Version 1.8.68 adds the `weekly_payout_manual_confirmations` audit table;
+create it before deploying this version. Earlier installations also require the
+applicable schema upgrades and precautions in [DATABASE_CHANGES.sql](DATABASE_CHANGES.sql).
+Deploy the complete code together; do not run older financial writers alongside it.
 
 ## Requirements
 
@@ -198,6 +201,39 @@ unpaid. Uploading new KYC documents returns verification to Pending. Deductions 
 recorded at generation; marking Paid records confirmation only and **does not send
 a bank transfer**. Arrange and verify transfers separately.
 
+**Pay All Manually:** Open a current visible report and review its rows, bank details,
+amounts and existing payment statuses. The funding check is read-only and shows
+whether all remaining rows can currently be recorded. If it passes, arrange and
+verify those payments outside the application, then check the acknowledgement and
+select **Pay All Manually**. The checkbox states the number of unpaid members and
+sum of their **net** amounts. The application never sends a transfer. Already-paid
+rows are skipped; every other current report row is included, including rows without
+requests or reservations and amounts below the normal minimum. This action does not
+recheck the minimum, account status, KYC or bank completeness: the administrator
+must review the external transfer details. Members excluded from the statement at
+generation are not added by this action.
+
+Every row must have a valid recorded amount and sufficient unallocated entitlement,
+plus available wallet funds or its matching reservation/verified legacy hold. The
+saved beneficiary details of a linked request must also match its report row. A
+shortfall, conflicting reservation, changed snapshot or inconsistent record stops
+**the entire batch** without a debit or status change. The initial funding check is
+not a hold: availability may change before confirmation, which rechecks everything.
+Coordinate competing wallet activity during external payment; if funding changes
+after a transfer, resolve it before the application can record the batch. Do not
+make another transfer when retrying. The confirmation records one paid request per
+newly paid row, updates wallets and member statuses, and retains an actor/timestamp
+and prior-state audit. Header totals remain the original generation totals, not
+cumulative paid totals. A hidden or superseded statement cannot be confirmed.
+
+Older reports can also be confirmed when their original cutoff, row amounts and
+linked wallet records are unambiguous. An already-debited legacy hold is not debited
+again; a previously rejected legacy request requires proof of its refund and a new,
+fully funded debit. The former state and evidence are retained. Invalid historical
+amounts, missing or ambiguous debits/refunds, and conflicting links must be reviewed
+by accounting; the application does not invent a net amount or guess a past transfer.
+The original statement date is preserved, including a non-Saturday legacy cutoff.
+
 **Regeneration:** An active superadmin may explicitly regenerate an unpaid **or paid**
 completed week. This updates the **same statement number and list entry** at the
 original Saturday cutoff; it does not create another Weekly Payout Statement. Unpaid
@@ -242,10 +278,10 @@ create **other** due weekly reports and reserve their eligible funds, as describ
 above; hiding or restoring does not itself generate, settle, or refund a payout.
 
 Old legacy pending requests were already debited and are not converted to
-reservations or debited again. They remain individually managed. A legacy weekly
-request can be marked paid only with proven cutoff qualification; otherwise it
-stays held until reviewed or explicitly rejected through the one-time refund path.
-Separate manual withdrawal requests retain their existing behavior.
+reservations or debited again. Individual processing of a legacy weekly request
+still requires proven cutoff qualification; the separately acknowledged manual
+report action follows the confirmed-external-payment rules above. Separate manual
+withdrawal requests retain their existing individual processing behavior.
 
 **Upgrade:** During a backed-up maintenance window, stop all old workers and
 external writers, apply the additive tables in `DATABASE_CHANGES.sql` and deploy the
@@ -256,14 +292,14 @@ observation. Both paths are idempotent; neither creates a report or changes a pa
 and neither backdates Self BV. Verify the application clock, `APP_TIMEZONE` and the
 saved observations before resuming workers. The 1.8.62 → 1.8.63 weekly upgrade added
 `weekly_payout_statement_hides` without rewriting financial data or requiring a new
-baseline if one is already captured. A direct 1.8.63 → 1.8.64 upgrade also adds the
-first-match evidence table; neither migration changes existing financial records. A superadmin
-panel visit can independently generate a due report after the upgrade. Older code
-does not honor hidden statements and must not run alongside this release. After an
-in-place regeneration, older application code cannot safely distinguish the historical
-rows from the current statement, even if all reservations have been settled; do not
-roll back by merely dropping the archive tables. See the SQL file for full backup,
-compatibility, rollback and accounting precautions.
+baseline if one is already captured. A direct 1.8.63 → 1.8.64 upgrade adds the
+first-match evidence table, and 1.8.67 → 1.8.68 adds the empty manual-confirmation
+table; neither migration changes existing financial records. A superadmin panel visit
+can independently generate a due report after the upgrade. Older code does not
+honor manual row links or hidden statements and must not run alongside this release.
+After manual confirmations or in-place regeneration, older code cannot safely
+interpret all current and historical rows; do not roll back by merely dropping audit
+tables. See the SQL file for backup, compatibility, rollback and accounting precautions.
 
 ## Member dashboard milestones
 
@@ -346,7 +382,8 @@ never run them against a live database or reuse the test site for real users.
 ```sh
 for scenario in lifecycle scheduling auto_visit legacy upgrade reconciliation rollback multiweek \
   eligibility kyc storage cutoff plan_history baseline regeneration regeneration_legacy \
-  regeneration_chain regeneration_rollback cutoff_settlement visibility; do
+  regeneration_chain regeneration_rollback cutoff_settlement visibility manual_all \
+  manual_shortfall manual_released manual_rollback manual_legacy manual_corrupt; do
   YASH_TEST_DB=yash_test_weekly YASH_TEST_ALLOW_RESET=1 php tests/weekly_payouts_test.php "$scenario" || break
 done
 YASH_TEST_DB=yash_test_weekly_race YASH_TEST_ALLOW_RESET=1 node tests/weekly_payouts_concurrency.mjs
@@ -366,9 +403,12 @@ YASH_TEST_DB=yash_test_weekly_ui YASH_TEST_ALLOW_WRITES=1 \
 
 The browser test verifies a DB/site marker, temporarily drops the evidence, history
 and visibility tables, runs the web upgrader, and exercises permissions, CSRF,
-statement hiding/restoration, regeneration and actual test payments. It leaves its fixtures in the test DB. Browser
-dependencies and optional test credentials are described below. Do not run destructive
-suites in parallel against the same DB.
+statement hiding/restoration, regeneration and actual test payments. It leaves its
+fixtures in the test DB. Reseed a **separate** disposable site/database before running
+`tests/weekly_manual_ui_test.mjs` with the same safety flags; it exercises the funding
+check, legacy holds, external-payment acknowledgement, all-member settlement and
+member-panel status propagation. Browser dependencies and optional test credentials
+are described below. Do not run destructive suites in parallel against the same DB.
 
 ## Member privacy regression tests
 

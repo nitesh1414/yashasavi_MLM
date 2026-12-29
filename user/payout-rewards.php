@@ -34,7 +34,7 @@ $admPct = rtrim(rtrim(number_format((float)$plan['admin_charge_percent'], 2, '.'
     <div class="card-title">
         🏆 Reward Payout Report (15 Days)
         <span class="right" style="font-size:11px;color:var(--ink-soft)">
-            Periods: 1st–15th &amp; 16th–month end · illustrative rates: TDS <?= e($tdsPct) ?>% + admin <?= e($admPct) ?>%
+            Estimates · TDS <?= e($tdsPct) ?>% · admin <?= e($admPct) ?>%
         </span>
     </div>
     <p class="form-hint" style="margin:4px 0 10px">
@@ -48,7 +48,7 @@ $admPct = rtrim(rtrim(number_format((float)$plan['admin_charge_percent'], 2, '.'
     <?php if (!$rows): ?>
         <div class="empty-state">
             <span class="es-ico">🏆</span>
-            <p>No reward payout yet. Rank rewards, car fund and royalty appear here as they are credited.</p>
+            <p>No reward payout yet.</p>
             <a class="btn btn-primary mt-2" href="plan.php">See the Marketing Plan</a>
         </div>
     <?php else: ?>

@@ -422,6 +422,21 @@ return [
     INDEX idx_weekly_statement (statement_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
 
+/* Links externally paid report rows to their actual payouts without rewriting
+ * the original statement snapshot. One row and one payout can be confirmed
+ * only once; the actor, generation and confirmation time are retained. */
+"CREATE TABLE IF NOT EXISTS weekly_payout_manual_confirmations (
+    row_id INT UNSIGNED NOT NULL PRIMARY KEY,
+    payout_id INT UNSIGNED NOT NULL,
+    statement_id INT UNSIGNED NOT NULL,
+    generation_token INT UNSIGNED NOT NULL DEFAULT 0,
+    confirmed_by INT UNSIGNED NOT NULL,
+    confirmed_at DATETIME NOT NULL,
+    prior_state_json LONGTEXT NULL,
+    UNIQUE KEY uq_weekly_manual_payout (payout_id),
+    INDEX idx_weekly_manual_statement (statement_id, generation_token)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+
 /* Evidence and immutable revision links for cutoff-qualified weekly payouts.
  * Baselines are observations made at their actual timestamp, never backdated. */
 "CREATE TABLE IF NOT EXISTS weekly_payout_bv_baselines (

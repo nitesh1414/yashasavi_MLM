@@ -61,7 +61,7 @@ require __DIR__ . '/../includes/dash_header.php';
             <div class="form-group">
                 <label>PAN Card Image <?= $u['pan_image'] ? '' : '<span class="req">*</span>' ?></label>
                 <input class="form-control" type="file" name="pan_card" accept=".jpg,.jpeg,.png,.webp,.gif" data-preview="pan-preview">
-                <div class="form-hint">Clear photo/scan of your PAN card (JPG, PNG or WEBP, max <?= MAX_UPLOAD_MB ?> MB).</div>
+                <div class="form-hint panel-status">JPG, PNG, GIF or WEBP · max <?= MAX_UPLOAD_MB ?> MB</div>
                 <?php if ($u['pan_image']): ?>
                     <img id="pan-preview" src="<?= e(upload_url($u['pan_image'])) ?>" alt="PAN card" style="max-height:130px;border-radius:10px;margin-top:8px;border:1px solid var(--line)">
                 <?php else: ?>
@@ -71,7 +71,7 @@ require __DIR__ . '/../includes/dash_header.php';
             <div class="form-group">
                 <label>Aadhaar Card Image <?= $u['aadhaar_image'] ? '' : '<span class="req">*</span>' ?></label>
                 <input class="form-control" type="file" name="aadhaar_card" accept=".jpg,.jpeg,.png,.webp,.gif" data-preview="aad-preview">
-                <div class="form-hint">Clear photo/scan of your Aadhaar card (JPG, PNG or WEBP, max <?= MAX_UPLOAD_MB ?> MB).</div>
+                <div class="form-hint panel-status">JPG, PNG, GIF or WEBP · max <?= MAX_UPLOAD_MB ?> MB</div>
                 <?php if ($u['aadhaar_image']): ?>
                     <img id="aad-preview" src="<?= e(upload_url($u['aadhaar_image'])) ?>" alt="Aadhaar card" style="max-height:130px;border-radius:10px;margin-top:8px;border:1px solid var(--line)">
                 <?php else: ?>

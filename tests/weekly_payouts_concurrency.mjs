@@ -416,6 +416,117 @@ try {
       && +s.reserved === 1000 && +s.wallet_balance === 1000 && +s.payout_debits === 0,
     'scheduler waits for hiding and continues to treat the existing hidden week as closed');
 
+  await reset();
+  const manualSource = await json('generate_payout_report()');
+  const manualId = manualSource[2].statement_id;
+  const manualToken = await json(`weekly_manual_payment_token(weekly_manual_payment_rows(${manualId}),'unpaid')`);
+  const manualRuns = await Promise.all(Array.from({length:4}, () => json(`confirm_weekly_manual_payments(${manualId},1,0,'0:0',${quote(manualToken)})`)));
+  s = await state();
+  check(manualRuns.filter(result => result[0]).length === 1 && +s.paid === 1 && +s.payout_debits === 1
+      && +s.wallet_balance === 0 && +s.total_withdrawn === 1000
+      && +(await json('q_val("SELECT COUNT(*) FROM weekly_payout_manual_confirmations")')) === 1,
+    'simultaneous manual confirmations record and debit a member exactly once');
+
+  await reset();
+  await run("q(\"UPDATE users SET kyc_status='pending' WHERE id=1\");");
+  const manualSpendSource = await json('generate_payout_report()');
+  const manualSpendId = manualSpendSource[2].statement_id;
+  const manualSpendToken = await json(`weekly_manual_payment_token(weekly_manual_payment_rows(${manualSpendId}),'unpaid')`);
+  const [manualSpend, purchase] = await Promise.all([
+    json(`confirm_weekly_manual_payments(${manualSpendId},1,0,'0:0',${quote(manualSpendToken)})`),
+    json("debit_wallet(1,600,'purchase',null,'Concurrent manual payment purchase')")
+  ]);
+  s = await state();
+  check((manualSpend[0] && purchase === null && +s.wallet_balance === 0 && +s.paid === 1 && +s.payout_debits === 1)
+      || (!manualSpend[0] && +purchase === 400 && +s.wallet_balance === 400 && +s.paid === 0 && +s.payout_debits === 0),
+    'manual confirmation and a purchase cannot spend the same previously unreserved funds');
+
+  await reset();
+  await run("q(\"UPDATE users SET kyc_status='pending' WHERE id=1\");");
+  const previewSource = await json('generate_payout_report()');
+  const previewId = previewSource[2].statement_id;
+  const previewToken = await json(`weekly_manual_payment_token(weekly_manual_payment_rows(${previewId}),'unpaid')`);
+  const previewThenPurchase = await concurrentWithHeldTransaction(
+    `$ready=confirm_weekly_manual_payments(${previewId},1,0,'0:0',${quote(previewToken)},true); if (!$ready[0]) { throw new RuntimeException($ready[1]); }`,
+    "debit_wallet(1,600,'purchase',null,'After funding preview')");
+  const afterPreviewPayment = await json(`confirm_weekly_manual_payments(${previewId},1,0,'0:0',${quote(previewToken)})`);
+  s = await state();
+  check(previewThenPurchase.wasBlocked && +previewThenPurchase.result === 400 && !afterPreviewPayment[0]
+      && afterPreviewPayment[1].includes('wallet funds') && +s.wallet_balance === 400 && +s.payouts === 0
+      && +s.paid === 0 && +s.payout_debits === 0
+      && +(await json('q_val("SELECT COUNT(*) FROM weekly_payout_manual_confirmations")')) === 0,
+    'funding preview creates no hold; a later purchase is rechecked and blocks the whole manual batch');
+
+  await reset();
+  const regenBeforeManual = await json('generate_payout_report()');
+  const regenManualId = regenBeforeManual[2].statement_id;
+  const oldManualToken = await json(`weekly_manual_payment_token(weekly_manual_payment_rows(${regenManualId}),'unpaid')`);
+  const regenThenManual = await concurrentWithHeldTransaction(
+    `$regen=regenerate_weekly_payout_report(${regenManualId},1,0); if (!$regen[0]) { throw new RuntimeException($regen[1]); }`,
+    `confirm_weekly_manual_payments(${regenManualId},1,0,'0:0',${quote(oldManualToken)})`);
+  s = await state();
+  check(regenThenManual.wasBlocked && !regenThenManual.result[0] && regenThenManual.result[1].includes('statement changed')
+      && +s.reserved === 1000 && +s.wallet_balance === 1000 && +s.payout_debits === 0,
+    'a manual form waits for regeneration and cannot pay the replacement generation');
+
+  await reset();
+  const manualBeforeRegen = await json('generate_payout_report()');
+  const manualRegenId = manualBeforeRegen[2].statement_id;
+  const manualRegenToken = await json(`weekly_manual_payment_token(weekly_manual_payment_rows(${manualRegenId}),'unpaid')`);
+  const manualThenRegen = await concurrentWithHeldTransaction(
+    `$paid=confirm_weekly_manual_payments(${manualRegenId},1,0,'0:0',${quote(manualRegenToken)}); if (!$paid[0]) { throw new RuntimeException($paid[1]); }`,
+    `regenerate_weekly_payout_report(${manualRegenId},1,0,'0:0')`);
+  s = await state();
+  check(manualThenRegen.wasBlocked && manualThenRegen.result[0] && manualThenRegen.result[2].created === 0
+      && +s.paid === 1 && +s.wallet_balance === 0 && +s.payout_debits === 1
+      && +(await json('q_val("SELECT COUNT(*) FROM weekly_payout_manual_confirmations")')) === 1,
+    'regeneration waits for manual confirmation and preserves its one debit and audit');
+
+  await reset();
+  const manualBeforeHide = await json('generate_payout_report()');
+  const manualHideId = manualBeforeHide[2].statement_id;
+  const manualHideToken = await json(`weekly_manual_payment_token(weekly_manual_payment_rows(${manualHideId}),'unpaid')`);
+  const manualHideReview = await json(`weekly_payout_visibility_token(weekly_payout_visibility_preview(${manualHideId}))`);
+  const manualThenHide = await concurrentWithHeldTransaction(
+    `$paid=confirm_weekly_manual_payments(${manualHideId},1,0,'0:0',${quote(manualHideToken)}); if (!$paid[0]) { throw new RuntimeException($paid[1]); }`,
+    `weekly_payout_hide_statement(${manualHideId},1,${quote(manualHideReview)})`);
+  s = await state();
+  check(manualThenHide.wasBlocked && !manualThenHide.result[0] && manualThenHide.result[1].includes('dependencies changed')
+      && +s.paid === 1 && +s.payout_debits === 1 && +s.wallet_balance === 0,
+    'a hide review waits for manual payment and rejects its stale dependency token');
+
+  // Legacy requests are already debited and may still be processed
+  // individually. Force both lock orders against the new batch action.
+  const makeLegacy = async () => json(`(function(){
+    [$ok,$pid]=request_payout(1,600); if (!$ok) { throw new RuntimeException('legacy fixture request failed'); }
+    q("INSERT INTO payout_statements (run_ts,period_date,created_at) VALUES (?,?,?)",[now(),weekly_latest_completed_saturday(),now()]);
+    $sid=(int)db()->lastInsertId();
+    q("INSERT INTO payout_statement_rows (statement_id,user_id,username,full_name,mobile,bank_name,bank_account_no,bank_ifsc,bank_holder,gross,tds,admin_charge,net,payout_done,payout_id)
+       SELECT ?,1,'YSH100001','Legacy race','9876543210',bank_name,bank_account_no,bank_ifsc,bank_holder,amount,tds_amount,admin_charge,net_amount,1,id FROM payouts WHERE id=?",[$sid,$pid]);
+    return ['sid'=>$sid,'pid'=>$pid];
+  })()`);
+  await reset();
+  const legacyPaidFirst = await makeLegacy();
+  const legacyToken1 = await json(`weekly_manual_payment_token(weekly_manual_payment_rows(${legacyPaidFirst.sid}),null)`);
+  const legacyThenReject = await concurrentWithHeldTransaction(
+    `$paid=confirm_weekly_manual_payments(${legacyPaidFirst.sid},1,0,'0:0',${quote(legacyToken1)}); if (!$paid[0]) { throw new RuntimeException($paid[1]); }`,
+    `process_payout(${legacyPaidFirst.pid},'reject',1)`);
+  s = await state();
+  check(legacyThenReject.wasBlocked && !legacyThenReject.result[0] && +s.paid === 1
+      && +s.wallet_balance === 400 && +s.total_withdrawn === 600 && +s.payout_debits === 1 && +s.refunds === 0,
+    'legacy rejection waits for manual confirmation and cannot refund or re-debit a paid hold');
+
+  await reset();
+  const legacyRejectedFirst = await makeLegacy();
+  const legacyToken2 = await json(`weekly_manual_payment_token(weekly_manual_payment_rows(${legacyRejectedFirst.sid}),null)`);
+  const rejectThenLegacy = await concurrentWithHeldTransaction(
+    `$rejected=process_payout(${legacyRejectedFirst.pid},'reject',1); if (!$rejected[0]) { throw new RuntimeException($rejected[1]); }`,
+    `confirm_weekly_manual_payments(${legacyRejectedFirst.sid},1,0,'0:0',${quote(legacyToken2)})`);
+  s = await state();
+  check(rejectThenLegacy.wasBlocked && !rejectThenLegacy.result[0] && rejectThenLegacy.result[1].includes('statuses changed')
+      && +s.rejected === 1 && +s.wallet_balance === 1000 && +s.total_withdrawn === 0 && +s.payout_debits === 1 && +s.refunds === 1,
+    'manual confirmation waits for a legacy refund and rejects the stale reviewed state');
+
   console.log(`OK: ${checks} concurrent scenarios`);
 } catch (err) {
   console.error(err.stack || err);

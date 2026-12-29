@@ -27,7 +27,7 @@ require __DIR__ . '/../includes/dash_header.php';
 <div class="card">
     <div class="card-title">
         ➕ Register New Distributor
-        <span class="right">Pick any active sponsor and leg — or leave the sponsor empty to place the member under the company root.</span>
+        <span class="right panel-description">Pick any active sponsor and leg — or leave the sponsor empty to place the member under the company root.</span>
     </div>
     <?php if ($regSuccess): ?>
         <?= registration_success_popup($regSuccess['member'], redirect_target($regSuccess['redirect']), false, true) ?>

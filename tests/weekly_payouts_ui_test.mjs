@@ -141,7 +141,7 @@ try {
   // A missing legacy timestamp must become a prospective observation only.
   await db.query('UPDATE plan_settings SET updated_at=NULL WHERE id=1');
   const beforeUpgrade = await financialState();
-  for (const table of ['income_first_match_evidence','weekly_payout_statement_hides','weekly_payout_reservation_archive','weekly_payout_regeneration_qualifications','weekly_payout_regeneration_rows','weekly_payout_regenerations',
+  for (const table of ['income_first_match_evidence','weekly_payout_manual_confirmations','weekly_payout_statement_hides','weekly_payout_reservation_archive','weekly_payout_regeneration_qualifications','weekly_payout_regeneration_rows','weekly_payout_regenerations',
     'weekly_payout_qualifications','weekly_payout_generations','weekly_payout_plan_history','weekly_payout_bv_baselines']) {
     await db.query('DROP TABLE `' + table + '`');
   }
@@ -151,8 +151,8 @@ try {
   check((await sp.locator('body').innerText()).includes('older database schema'), 'upgrade page detects the missing evidence and revision storage');
   await clickAndNavigate(sp, 'Run Upgrade');
   check((await sp.locator('body').innerText()).includes('Upgrade complete!'), 'upgrade creates the missing evidence/history tables and captures a prospective baseline');
-  const tableCount = await value("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND ENGINE='InnoDB' AND TABLE_NAME IN ('income_first_match_evidence','weekly_payout_bv_baselines','weekly_payout_plan_history','weekly_payout_generations','weekly_payout_qualifications','weekly_payout_regenerations','weekly_payout_regeneration_rows','weekly_payout_regeneration_qualifications','weekly_payout_reservation_archive','weekly_payout_statement_hides')");
-  check(+tableCount === 10 && equal(await financialState(), beforeUpgrade)
+  const tableCount = await value("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND ENGINE='InnoDB' AND TABLE_NAME IN ('income_first_match_evidence','weekly_payout_bv_baselines','weekly_payout_plan_history','weekly_payout_generations','weekly_payout_qualifications','weekly_payout_regenerations','weekly_payout_regeneration_rows','weekly_payout_regeneration_qualifications','weekly_payout_reservation_archive','weekly_payout_statement_hides','weekly_payout_manual_confirmations')");
+  check(+tableCount === 11 && equal(await financialState(), beforeUpgrade)
       && +(await value('SELECT COUNT(*) FROM income_first_match_evidence')) === 0
       && await value('SELECT first_bonus_status FROM income_matching_state WHERE user_id=?', [heldMember]) === 'pending_parent',
     'migration creates income evidence and the visibility ledger without inferring old sponsors or changing financial records');
@@ -201,8 +201,8 @@ try {
   const reportText = await sp.locator('#payoutStatement').innerText();
   check(reportText.includes('YSH100001') && !reportText.includes('YSH100002') && !reportText.includes('YSH100003'),
     'statement contains the qualified member, not manual-red or post-cutoff qualifiers');
-  check((await sp.locator('body').innerText()).includes('manual activation alone') && reportText.includes('3000-self-bv'),
-    'payout screen explains the rule and shows retained cutoff evidence');
+  check(!(await sp.locator('body').innerText()).includes('manual activation alone') && reportText.includes('3000-self-bv'),
+    'payout screen hides explanatory copy while retaining cutoff evidence');
   check(+(await value("SELECT COUNT(*) FROM weekly_payout_reservations WHERE statement_id=? AND status='reserved'", [original])) === 1
       && +(await value('SELECT wallet_balance FROM users WHERE id=1')) === 1000
       && +(await value('SELECT COUNT(*) FROM payouts WHERE user_id IN (?,?)', [red,late])) === 0,
@@ -351,7 +351,7 @@ try {
   const reviewedAudit = sp.getByText('Reviewed dependencies at hide',{exact:true});
   await reviewedAudit.click();
   const auditText = await reviewedAudit.locator('..').innerText();
-  check(auditText.includes('Historical review, not a current payment instruction')
+  check(!auditText.includes('Historical review, not a current payment instruction')
       && auditText.includes('1 pending') && auditText.includes('1 reserved') && auditText.includes('1 released')
       && auditText.includes('1,000') && auditText.includes('Qualification evidence'),
     'visibility history exposes the retained dependency review as historical information');
@@ -366,7 +366,7 @@ try {
   await sp.reload();
   await clickAndNavigate(sp, 'Mark In Process');
   check(await sp.getByRole('button', { name:'Regenerate Statement', exact:true }).count() === 0
-      && (await sp.locator('body').innerText()).includes('first verify external transfers'), 'In Process UI blocks regeneration until external payments are checked');
+      && (await sp.locator('body').innerText()).includes('Regeneration unavailable: report In Process.'), 'In Process UI shows why regeneration is unavailable');
   const inProcessToken = await sp.locator('input[name=_token]').first().inputValue();
   await superCtx.request.post(base + '/superadmin/payouts.php', { form: { action:'report_regenerate', id:String(second), generation:String(firstHistory), visibility:restoredVersion, confirm_regenerate:'1', _token:inProcessToken }, maxRedirects: 0 });
   check(+(await value('SELECT COUNT(*) FROM weekly_payout_regenerations WHERE statement_id=?',[original])) === 1, 'forged in-process regeneration is blocked by the server');
@@ -409,8 +409,8 @@ try {
   }
   await sp.goto(base + historyUrl);
   const historyText = await sp.locator('#payoutHistory').innerText();
-  check(historyText.includes('Historical audit only') && historyText.includes('Previous batch marked Paid')
-      && historyText.includes('Previous batch marked In Process') && historyText.includes('superadmin #1') && historyText.includes('YSH100001'),
+  check(historyText.includes('Historical audit only') && historyText.includes('Paid:')
+      && historyText.includes('In Process:') && historyText.includes('superadmin #1') && historyText.includes('YSH100001'),
     'historical audit retains prior batch timestamps, actor, paid member and a clear no-payment warning');
   const historyCsv = await (await superCtx.request.get(base + historyUrl + '&download=1')).text();
   check(historyCsv.includes('HISTORICAL - NOT A PAYMENT INSTRUCTION') && historyCsv.includes('YSH100001')
@@ -445,7 +445,7 @@ try {
     'the member sees only one entry for the regenerated statement');
   await mp.goto(base + '/user/receipt.php?statement=' + original);
   const receiptText = await mp.locator('#receipt').innerText();
-  check(receiptText.includes('same statement was regenerated') && receiptText.includes('Earlier payouts on this same statement')
+  check(receiptText.includes('Regenerated statement') && receiptText.includes('Earlier payouts on this same statement')
       && receiptText.includes(paidBefore.request_no) && receiptText.includes('Paid'),
     'member receipt shows the current amount and retained earlier paid requests');
   await mp.goto(base + '/user/index.php');
@@ -503,7 +503,7 @@ try {
     (run_ts,period_date,total_gross,total_tds,total_admin,total_net,members_done,members_blocked,created_at)
     VALUES (NOW(),?,0,0,0,0,0,0,NOW())`,[day(dateShift(saturday,-5))]);
   await sp.goto(base + '/superadmin/payouts.php?statement=' + ambiguous.insertId);
-  check((await sp.locator('body').innerText()).includes('does not have a completed Saturday cutoff')
+  check((await sp.locator('body').innerText()).includes('Regeneration unavailable: invalid historical cutoff.')
       && (await sp.locator('#payoutStatement').innerText()).includes('not a Saturday')
       && await sp.getByRole('button',{name:'Regenerate Statement',exact:true}).count() === 0,
     'an arbitrary legacy cutoff is clearly labelled and cannot be silently regenerated as a Saturday');

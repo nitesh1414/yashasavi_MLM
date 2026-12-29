@@ -78,10 +78,10 @@ require __DIR__ . '/../includes/dash_header.php';
 
 <div class="card">
     <div class="card-title">🔍 Historical income &amp; BV preview <span class="right"><a class="btn btn-light btn-sm" href="plan.php">← Plan settings</a></span></div>
-    <p>Review the projected changes below. <b>The preview itself does not apply income or BV adjustments.</b>
-       Applying it is a separate, superadmin-only action. A superadmin panel visit may independently generate
-       due weekly payout reports and reserve eligible funds.</p>
-    <ul style="font-size:13px;line-height:1.7;padding-left:20px">
+    <p class="panel-status">Weekly report auto-run: enabled on superadmin visits.</p>
+    <p class="panel-description">Review the projected changes below. <b>The preview itself does not apply income or BV adjustments.</b>
+       Applying it is a separate, superadmin-only action.</p>
+    <ul class="panel-description" style="font-size:13px;line-height:1.7;padding-left:20px">
         <li>Calculates with each member's <b>saved Self BV</b>, their <b>current</b> placement and sponsor, current plan and current rank settings. Self BV is never overwritten.</li>
         <li>One sponsor income per qualifying referral, every eligible matching pair, and one first-match bonus only when the immediate placement parent is also the direct sponsor; points and rank rewards are recalculated too.</li>
         <li>Manual activation remains an eligibility override; blocked members do not earn under the current snapshot. Deferred income waits until the recipient becomes eligible.</li>
@@ -130,9 +130,8 @@ require __DIR__ . '/../includes/dash_header.php';
 </div>
 <div class="card" id="first-match-review">
     <div class="card-title">First-match relationship review</div>
-    <p><b><?= number_format($s['unverified_first_matches']) ?> older first-match event(s) lack recorded sponsorship evidence;</b>
-       <?= number_format($s['legacy_pending_first_matches']) ?> of these are pending and held for review.
-       Existing paid income is not changed unless a superadmin explicitly applies this entire reconciliation.</p>
+    <p><b><?= number_format($s['unverified_first_matches']) ?> first-match event(s) lack sponsorship evidence;</b>
+       <?= number_format($s['legacy_pending_first_matches']) ?> pending review.</p>
     <p class="form-hint">Recorded parent refers to the old event; recorded sponsor is shown only when evidence exists.
        Projected parent and sponsor use <b>current</b> relationships, not verified history. Applying this global preview also recalculates
        sponsor income, matching pairs, BV, points and ranks. Review each wallet adjustment and external records before confirming.</p>
@@ -189,17 +188,17 @@ require __DIR__ . '/../includes/dash_header.php';
 <?php if (!$preview['errors']): ?>
 <div class="card" style="border:1px solid #e4a640">
     <div class="card-title">Confirm reviewed reconciliation</div>
-    <p>Applying this preview can credit or debit member wallets. A database transaction re-checks the complete input snapshot; if data changed, it cancels and asks you to review again.</p>
+    <p class="panel-description">Applying this preview can credit or debit member wallets. A database transaction re-checks the complete input snapshot; if data changed, it cancels and asks you to review again.</p>
     <form method="post" data-confirm="Apply the reviewed historical income and BV adjustments to ALL members? This can change wallet balances.">
         <?= csrf_field() ?><input type="hidden" name="snapshot" value="<?= e($preview['hash']) ?>">
-        <label><input type="checkbox" name="confirm_reviewed" value="1" required> I reviewed the member changes, discrepancies and wallet adjustments and have a verified backup.</label>
+        <label><input type="checkbox" name="confirm_reviewed" value="1" required> I reviewed the member changes and wallet adjustments and have a verified backup. Applying replaces first-match decisions and may change wallets.</label>
         <div class="form-group" style="margin-top:12px;max-width:320px"><label>Type RECALCULATE to confirm</label><input class="form-control" name="confirm_word" autocomplete="off" required></div>
         <button class="btn btn-primary" type="submit">Apply reviewed Income &amp; BV recalculation</button>
     </form>
 </div>
 <?php endif; ?>
 <div class="card"><div class="card-title">Recent reconciliation audit runs</div>
-    <?php if (!$runs): ?><p class="form-hint">No reconciliations have been applied yet.</p><?php else: ?>
+    <?php if (!$runs): ?><p class="form-hint panel-status">No reconciliations have been applied yet.</p><?php else: ?>
     <table class="table"><thead><tr><th>Run</th><th>Applied</th><th>Superadmin ID</th><th>Members</th><th>Net adjustment</th></tr></thead><tbody>
     <?php foreach ($runs as $run): $stats = json_decode($run['summary_json'], true) ?: []; ?>
         <tr><td><a href="income_recalculation_run.php?id=<?= (int)$run['id'] ?>">#<?= (int)$run['id'] ?></a></td><td><?= e(dmy($run['created_at'], true)) ?></td><td><?= (int)$run['admin_id'] ?></td><td><?= (int)($stats['members'] ?? 0) ?></td><td><?= money($stats['net'] ?? 0) ?></td></tr>

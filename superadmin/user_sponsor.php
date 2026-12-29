@@ -112,7 +112,7 @@ require __DIR__ . '/../includes/dash_header.php';
             🔗 Change Sponsor of Members
             <span class="right"><a class="btn btn-light btn-sm" href="users.php">← All Distributors</a></span>
         </div>
-        <p style="font-size:13px;color:var(--ink-soft)">
+        <p class="panel-description" style="font-size:13px;color:var(--ink-soft)">
             Select <b>any number of members</b> below and enter the <b>new sponsor</b> — all selected members will be
             assigned to that sponsor. Their <b>position in the tree does not change</b>.
             Existing earnings and pending events remain with the original sponsor; future qualifying referrals use the sponsor at qualification.
@@ -161,9 +161,7 @@ require __DIR__ . '/../includes/dash_header.php';
                 </tbody>
             </table>
         </div>
-        <p class="form-hint" style="margin-top:10px">
-            Selected members: <b id="selCount">0</b>. The header checkbox selects all rows on the current page.
-        </p>
+        <p class="panel-status" style="margin-top:10px">Selected members: <b id="selCount">0</b></p>
     </div>
 </form>
 

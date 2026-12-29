@@ -58,7 +58,7 @@ require __DIR__ . '/../includes/dash_header.php';
 <div class="card" style="max-width:680px">
     <div class="card-title">
         🔁 Change Position — <?= e($u['username']) ?> (<?= e($u['full_name']) ?>)
-        <span class="right">Move the member — with their whole team — under another member.</span>
+        <span class="right panel-description">Move the member — with their whole team — under another member.</span>
     </div>
 
     <div class="kv-table" style="margin-bottom:14px">
@@ -78,8 +78,8 @@ require __DIR__ . '/../includes/dash_header.php';
             <tr><td>Moves along</td>
                 <td><b><?= $team ?></b> member<?= $team === 1 ? '' : 's' ?> (the whole downline)
                     <?= $teamBv > 0 ? ' carrying <b>' . number_format($teamBv, 0) . '</b> confirmed BV' : '' ?></td></tr>
-            <tr><td>Sponsor (introducer)</td><td>Stays unchanged — only the position moves.</td></tr>
-            <tr><td>Income effect</td><td>Previously paid income is not reversed. Newly formed eligible pairs can credit income immediately; already processed pairs are not paid twice. Use the <a href="income_recalculate.php">historical preview</a> to review a full current-tree recalculation.</td></tr>
+            <tr><td>Sponsor (introducer)</td><td>Unchanged</td></tr>
+            <tr><td>Income effect</td><td>New eligible pairs may credit income. <a href="income_recalculate.php">Historical preview</a></td></tr>
         </table>
     </div>
 

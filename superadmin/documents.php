@@ -112,7 +112,7 @@ require __DIR__ . '/../includes/dash_header.php';
             <div class="form-group">
                 <label>Downloadable file (pdf / jpg / png)</label>
                 <?php if (!empty($editing['file'])): ?>
-                    <div class="form-hint">Current: <a href="<?= e(upload_url($editing['file'])) ?>" target="_blank"><?= e($editing['file']) ?></a></div>
+                    <div class="form-hint panel-status">Current: <a href="<?= e(upload_url($editing['file'])) ?>" target="_blank"><?= e($editing['file']) ?></a></div>
                 <?php endif; ?>
                 <input class="form-control" type="file" name="file" accept=".pdf,.jpg,.jpeg,.png">
             </div>
@@ -158,7 +158,7 @@ require __DIR__ . '/../includes/dash_header.php';
                                 <img src="<?= e(upload_url($d['image'])) ?>" alt="" style="width:52px;border-radius:6px;border:1px solid var(--line)">
                             <?php else: ?>—<?php endif; ?>
                         </td>
-                        <td><b><?= e($d['title']) ?></b><div class="muted" style="font-size:11px"><?= e(substr(strip_tags($d["description"] ?? ""), 0, 60)) ?></div></td>
+                        <td><b><?= e($d['title']) ?></b><div class="muted panel-description" style="font-size:11px"><?= e(substr(strip_tags($d["description"] ?? ""), 0, 60)) ?></div></td>
                         <td><?= $d['type'] === 'legal' ? '⚖️ Legal' : '⬇️ Download' ?></td>
                         <td>
                             <?php if ($d['file']): ?><a href="<?= e(upload_url($d['file'])) ?>" target="_blank">file</a>

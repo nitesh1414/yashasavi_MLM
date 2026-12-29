@@ -101,18 +101,15 @@ require __DIR__ . '/../includes/dash_header.php';
             <a class="btn btn-light btn-sm" href="rewards.php">🎁 Awards (Points)</a>
         </span>
     </div>
-    <p class="form-hint" style="margin-bottom:16px">
-        Saving changes affects <b>future</b> activity; historical income and BV are recalculated separately.
-        Last updated: <?= dmy($plan['updated_at'], true) ?>.
-    </p>
+    <p class="panel-status" style="margin-bottom:16px">Last updated: <?= dmy($plan['updated_at'], true) ?></p>
 
     <?php if ($cur === 'main'): ?>
     <?php if ($firstMatchStorageError): ?><div class="alert alert-danger"><?= e($firstMatchStorageError) ?> See DATABASE_CHANGES.sql.</div><?php endif; ?>
     <?php if ($legacyFirstMatches): ?><div class="alert alert-warning"><b><?= number_format($legacyFirstMatches) ?> older pending first-match bonus(es) are held for review.</b>
-        Their sponsor at the first match was not recorded. Check external records and the separate historical preview; no payment or cancellation is automatic.</div><?php endif; ?>
+        Original sponsor: not recorded.</div><?php endif; ?>
     <section class="card" aria-labelledby="recalculate-heading" style="border:1.5px dashed var(--accent)">
         <h2 class="card-title" id="recalculate-heading"><i class="fas fa-calculator" aria-hidden="true"></i> Recalculate Income &amp; BV</h2>
-        <p style="font-size:13px">
+        <p class="panel-description" style="font-size:13px">
             Recalculate every member's derived team BV, pairs, points, ranks and eligible income using the
             <b>saved</b> plan and rank settings, saved Self BV, and current placement and sponsors.
             <b>Save any changes below first</b>; unsaved form values are not used.

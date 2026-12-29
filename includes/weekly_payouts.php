@@ -17,7 +17,7 @@ function weekly_payout_require_storage()
         'weekly_payout_plan_history', 'weekly_payout_generations', 'weekly_payout_qualifications',
         'weekly_payout_regenerations', 'weekly_payout_regeneration_rows',
         'weekly_payout_regeneration_qualifications', 'weekly_payout_reservation_archive',
-        'weekly_payout_statement_hides'];
+        'weekly_payout_statement_hides', 'weekly_payout_manual_confirmations'];
     $marks = implode(',', array_fill(0, count($tables), '?'));
     $engines = [];
     foreach (q_all("SELECT TABLE_NAME, ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ($marks)", $tables) as $row) {
@@ -413,10 +413,15 @@ function regenerate_weekly_payout_report($sourceId, $adminId, $expectedToken = 0
         // already held or paid. Refuse rather than reserve it a second time.
         $inconsistent = (int)q_val("SELECT COUNT(*) FROM payout_statement_rows r
             JOIN payout_statements s ON s.id=r.statement_id
-            LEFT JOIN payouts p ON p.id=r.payout_id
+            LEFT JOIN weekly_payout_manual_confirmations m ON m.row_id=r.id
+            LEFT JOIN payouts p ON p.id=COALESCE(r.payout_id,m.payout_id)
             WHERE s.period_date=? AND (r.payout_done NOT IN (0,1)
-                OR (r.payout_done=1 AND (p.id IS NULL OR p.user_id<>r.user_id OR p.amount<>r.gross))
-                OR (r.payout_done=0 AND r.payout_id IS NOT NULL))", [$period]);
+                OR (r.payout_done=0 AND r.payout_id IS NOT NULL)
+                OR (r.payout_done=1 AND r.payout_id IS NULL)
+                OR (m.row_id IS NOT NULL AND (m.statement_id<>r.statement_id
+                    OR (r.payout_id IS NOT NULL AND m.payout_id<>r.payout_id)))
+                OR ((r.payout_done=1 OR m.row_id IS NOT NULL)
+                    AND (p.id IS NULL OR p.user_id<>r.user_id OR p.amount<>r.gross)))", [$period]);
         if ($inconsistent) {
             throw new RuntimeException('A statement for this week has inconsistent payout records. Review them with accounting; no statement was changed.');
         }
@@ -430,12 +435,15 @@ function regenerate_weekly_payout_report($sourceId, $adminId, $expectedToken = 0
                            FROM weekly_payout_reservations r LEFT JOIN payouts p ON p.id=r.payout_id
                            WHERE r.statement_id=? ORDER BY r.user_id,r.payout_id FOR UPDATE", [(int)$sourceId]);
             $created = (int)q_val("SELECT COUNT(*) FROM payout_statement_rows s
+                                  LEFT JOIN weekly_payout_manual_confirmations m ON m.row_id=s.id
                                   LEFT JOIN weekly_payout_regeneration_rows h ON h.row_id=s.id
-                                  WHERE s.statement_id=? AND s.payout_done=1 AND h.row_id IS NULL", [(int)$sourceId]);
-            $linked = (int)q_val("SELECT COUNT(*) FROM payout_statement_rows s JOIN weekly_payout_reservations r
-                                 ON r.payout_id=s.payout_id AND r.statement_id=s.statement_id AND r.user_id=s.user_id AND r.amount=s.gross
+                                  WHERE s.statement_id=? AND (s.payout_done=1 OR m.row_id IS NOT NULL) AND h.row_id IS NULL", [(int)$sourceId]);
+            $linked = (int)q_val("SELECT COUNT(*) FROM payout_statement_rows s
+                                 LEFT JOIN weekly_payout_manual_confirmations m ON m.row_id=s.id
+                                 JOIN weekly_payout_reservations r ON r.payout_id=COALESCE(s.payout_id,m.payout_id)
+                                   AND r.statement_id=s.statement_id AND r.user_id=s.user_id AND r.amount=s.gross
                                  LEFT JOIN weekly_payout_regeneration_rows h ON h.row_id=s.id
-                                 WHERE s.statement_id=? AND s.payout_done=1 AND h.row_id IS NULL", [(int)$sourceId]);
+                                 WHERE s.statement_id=? AND (s.payout_done=1 OR m.row_id IS NOT NULL) AND h.row_id IS NULL", [(int)$sourceId]);
             if ($created !== count($rows) || $linked !== count($rows)) {
                 throw new RuntimeException('Weekly statement and reservation records do not match; no statement was changed.');
             }
@@ -457,7 +465,8 @@ function regenerate_weekly_payout_report($sourceId, $adminId, $expectedToken = 0
         q("INSERT INTO weekly_payout_regeneration_rows
            (row_id,regeneration_id,payout_status_at_regen,payout_paid_at_regen,payout_processed_by_regen,payout_reason_at_regen)
            SELECT r.id,?,p.status,p.paid_at,p.processed_by,p.reject_reason FROM payout_statement_rows r
-           LEFT JOIN payouts p ON p.id=r.payout_id AND p.user_id=r.user_id
+           LEFT JOIN weekly_payout_manual_confirmations m ON m.row_id=r.id AND m.statement_id=r.statement_id
+           LEFT JOIN payouts p ON p.id=COALESCE(r.payout_id,m.payout_id) AND p.user_id=r.user_id
            LEFT JOIN weekly_payout_regeneration_rows h ON h.row_id=r.id
            WHERE r.statement_id=? AND h.row_id IS NULL", [$historyId,(int)$sourceId]);
         foreach ($rows as $row) {
@@ -601,12 +610,15 @@ function process_weekly_payout_report($statementId, $action, $adminId, $expected
                        FROM weekly_payout_reservations r LEFT JOIN payouts p ON p.id=r.payout_id
                        WHERE r.statement_id=? ORDER BY r.user_id,r.payout_id FOR UPDATE", [(int)$statementId]);
         $createdRows = (int)q_val("SELECT COUNT(*) FROM payout_statement_rows s
+                                   LEFT JOIN weekly_payout_manual_confirmations m ON m.row_id=s.id
                                    LEFT JOIN weekly_payout_regeneration_rows h ON h.row_id=s.id
-                                   WHERE s.statement_id=? AND s.payout_done=1 AND h.row_id IS NULL", [(int)$statementId]);
-        $linkedRows = (int)q_val("SELECT COUNT(*) FROM payout_statement_rows s JOIN weekly_payout_reservations r
-                                 ON r.payout_id=s.payout_id AND r.statement_id=s.statement_id AND r.user_id=s.user_id AND r.amount=s.gross
+                                   WHERE s.statement_id=? AND (s.payout_done=1 OR m.row_id IS NOT NULL) AND h.row_id IS NULL", [(int)$statementId]);
+        $linkedRows = (int)q_val("SELECT COUNT(*) FROM payout_statement_rows s
+                                 LEFT JOIN weekly_payout_manual_confirmations m ON m.row_id=s.id
+                                 JOIN weekly_payout_reservations r ON r.payout_id=COALESCE(s.payout_id,m.payout_id)
+                                   AND r.statement_id=s.statement_id AND r.user_id=s.user_id AND r.amount=s.gross
                                  LEFT JOIN weekly_payout_regeneration_rows h ON h.row_id=s.id
-                                 WHERE s.statement_id=? AND s.payout_done=1 AND h.row_id IS NULL", [(int)$statementId]);
+                                 WHERE s.statement_id=? AND (s.payout_done=1 OR m.row_id IS NOT NULL) AND h.row_id IS NULL", [(int)$statementId]);
         if ($createdRows !== count($rows) || $linkedRows !== count($rows)) {
             throw new RuntimeException('Weekly statement and reservation records do not match. No report payments were recorded.');
         }

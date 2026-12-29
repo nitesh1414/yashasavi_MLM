@@ -170,12 +170,12 @@ try {
   await login(mp, '/login.php', 'login', process.env.YASH_TEST_MEMBER || rootRow.username, process.env.YASH_TEST_MEMBER_PASSWORD || 'User@123', 'user/index.php');
   await mp.goto(base + '/user/earnings.php');
   check((await mp.locator('body').innerText()).includes('First-Match Bonus')
-    && (await mp.locator('body').innerText()).includes('retained legacy placement-only credits'),
-    'member earnings label historical first-match totals without claiming all credits met the new rule');
+    && !(await mp.locator('body').innerText()).includes('First-match totals include retained legacy placement-only credits'),
+    'member earnings retain the first-match label while hiding explanatory copy');
   await mp.goto(base + '/user/plan.php');
   check((await mp.locator('body').innerText()).includes('First-match bonus earned (including retained legacy credits)')
-    && (await mp.locator('body').innerText()).includes('immediate placement child you directly sponsor'),
-    'member plan distinguishes the current rule from the historical total');
+    && !(await mp.locator('body').innerText()).includes('When an immediate placement child you directly sponsor'),
+    'member plan retains the historical total and hides the descriptive paragraph');
   for (const [context, role] of [[admin, 'CMS admin'], [member, 'member']]) {
     const get = await context.request.get(base + '/superadmin/income_recalculate.php', { maxRedirects: 0 });
     const post = await context.request.post(base + '/superadmin/income_recalculate.php', { form: { confirm_word: 'RECALCULATE', confirm_reviewed: '1' }, maxRedirects: 0 });
@@ -213,21 +213,20 @@ try {
   check((await sp.locator('#saved-rules-heading').locator('..').innerText()).includes('10.00% of joining BV')
     && Number((await one('SELECT sponsor_percent FROM plan_settings WHERE id=1')).sponsor_percent) === 10,
     'preview uses the saved plan, not an unsaved form value');
-  check((await sp.locator('body').innerText()).includes('may independently generate')
-    && (await sp.locator('body').innerText()).includes('due weekly payout reports'),
-    'preview accurately warns about independent automatic weekly payout generation');
+  check((await sp.locator('body').innerText()).includes('Weekly report auto-run: enabled on superadmin visits.'),
+    'preview retains a concise automatic weekly payout status');
   const firstReview = sp.locator('#first-match-review');
   const legacyRow = firstReview.locator('tr').filter({ hasText: b.username });
-  check((await firstReview.innerText()).includes('1 older first-match event(s) lack recorded sponsorship evidence')
-    && (await firstReview.innerText()).includes('1 of these are pending and held for review')
+  check((await firstReview.innerText()).includes('1 first-match event(s) lack sponsorship evidence')
+    && (await firstReview.innerText()).includes('1 pending review')
     && (await legacyRow.innerText()).includes('Unknown — no original sponsor evidence')
     && (await legacyRow.innerText()).includes('Not eligible') && (await legacyRow.innerText()).includes('pending_parent')
     && (await legacyRow.innerText()).includes('Calculated amount if eligible'),
     'preview distinguishes unknown historical sponsor from current ineligible relationships');
   const newlyProjectedRow = firstReview.locator('tr').filter({ hasText: a.username });
   check((await newlyProjectedRow.innerText()).includes('No prior match recorded')
-    && (await sp.locator('body').innerText()).includes('replaces first-match state, including observed or pending decisions'),
-    'preview distinguishes a newly projected match and warns that applying replaces recorded decisions');
+    && (await sp.locator('body').innerText()).includes('Applying replaces first-match decisions and may change wallets.'),
+    'preview distinguishes a newly projected match and retains the transaction acknowledgement');
   check(equal(await allRecalcState(), initialState), 'the legacy relationship review does not rewrite income or pending events');
   const oldPreview = await previewCredentials(sp);
   check(/^[a-f0-9]{64}$/.test(oldPreview.hash), 'preview supplies a snapshot fingerprint');
@@ -256,8 +255,8 @@ try {
   const rules = await sp.locator('#saved-rules-heading').locator('..').innerText();
   check(rules.includes('3,000.00 BV') && rules.includes('12.00% of joining BV') && rules.includes('1,500.00 BV per leg')
     && rules.includes('20.00% of pair unit') && rules.includes('₹300.00 per pair') && rules.includes('25.00% of first pair income')
-    && rules.includes('Points per pair') && rules.includes('rank thresholds and reward amounts'),
-    'preview displays the saved new plan and identifies the current rank rules');
+    && rules.includes('Points per pair') && !rules.includes('rank thresholds and reward amounts'),
+    'preview displays saved plan values while hiding explanatory rank copy');
   const aRow = sp.locator('tr').filter({ has: sp.locator(`a[href="user_view.php?id=${a.id}"]`) });
   const cells = await aRow.locator('td').allInnerTexts();
   check(cells[2].includes('111.00 / 222.00') && cells[2].includes('9,000.00 / 3,000.00')

@@ -51,7 +51,7 @@ require __DIR__ . '/../includes/dash_header.php';
         🛒 Product Shop — Distributor Price (DP)
         <span class="right"><a class="btn btn-primary btn-sm" href="cart.php">🛍️ Cart (<?= (int)$cartCount ?>)</a></span>
     </div>
-    <p style="font-size:13px;color:var(--ink-soft);margin-bottom:16px">
+    <p class="panel-description" style="font-size:13px;color:var(--ink-soft);margin-bottom:16px">
         As a distributor you buy at <b>DP</b> and every approved order adds <b>BV</b> to your network.
         Sell at MRP to earn retail profit of <b>MRP − DP</b> per unit.
     </p>

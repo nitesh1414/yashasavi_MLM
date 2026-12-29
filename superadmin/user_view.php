@@ -43,7 +43,9 @@ $teamCounts = team_counts($u);
 $earn = user_earnings_breakdown($u['id']);
 $directs = q_all("SELECT id, username, full_name, is_active, self_bv, created_at FROM users WHERE sponsor_id = ? ORDER BY id DESC LIMIT 10", [$id]);
 $orders = q_all("SELECT * FROM orders WHERE user_id = ? ORDER BY id DESC LIMIT 10", [$id]);
-$payouts = q_all("SELECT p.*, COALESCE(wr.status,ar.status) AS reservation_status, w.status AS report_status FROM payouts p
+$payouts = q_all("SELECT p.*, (m.payout_id IS NOT NULL) AS manual_paid,
+                         COALESCE(wr.status,ar.status) AS reservation_status, w.status AS report_status FROM payouts p
+                  LEFT JOIN weekly_payout_manual_confirmations m ON m.payout_id=p.id
                   LEFT JOIN weekly_payout_reservations wr ON wr.payout_id=p.id
                   LEFT JOIN weekly_payout_reservation_archive ar ON ar.payout_id=p.id
                   LEFT JOIN weekly_payout_runs w ON w.statement_id=COALESCE(wr.statement_id,ar.statement_id)
@@ -168,7 +170,7 @@ require __DIR__ . '/../includes/dash_header.php';
                 <?php endif; ?>
             </div>
             <?php else: ?>
-            <p style="font-size:12px;color:var(--ink-soft)">No KYC documents uploaded (registered before this requirement).</p>
+            <p style="font-size:12px;color:var(--ink-soft)">No KYC documents uploaded.</p>
             <?php endif; ?>
             <?php if ($u['kyc_status'] !== 'verified'): ?>
             <form method="post" style="display:flex;gap:8px;flex-wrap:wrap">

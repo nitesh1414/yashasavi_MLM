@@ -95,7 +95,7 @@ function member_private_text($text)
         '~^Refund for rejected order .+$~u' => 'Refund for a rejected order.',
         '~^Payout request .+ rejected — amount refunded to wallet$~u' => 'Payout request rejected; amount refunded to wallet.',
         '~^Payout request .+$~u' => 'Payout request.',
-        '~^Weekly payout report #[0-9]+ marked paid$~u' => 'Weekly payout report marked paid.',
+        '~^Weekly payout report #[0-9]+ marked paid(?: manually)?$~u' => 'Weekly payout report marked paid.',
     ];
     if (is_string($note)) {
         foreach ($summaries as $pattern => $summary) {

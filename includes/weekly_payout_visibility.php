@@ -32,10 +32,12 @@ function weekly_payout_visibility_dependency_fingerprint($statementId)
                     WHERE r.statement_id=? ORDER BY r.id", [$id]],
         'payouts' => ["SELECT linked.payout_id AS linked_id,p.* FROM
                        (SELECT payout_id FROM payout_statement_rows WHERE statement_id=? AND payout_id IS NOT NULL
+                        UNION SELECT payout_id FROM weekly_payout_manual_confirmations WHERE statement_id=?
                         UNION SELECT payout_id FROM weekly_payout_reservations WHERE statement_id=?
                         UNION SELECT payout_id FROM weekly_payout_reservation_archive WHERE statement_id=?) linked
-                       LEFT JOIN payouts p ON p.id=linked.payout_id ORDER BY linked.payout_id", [$id,$id,$id]],
+                       LEFT JOIN payouts p ON p.id=linked.payout_id ORDER BY linked.payout_id", [$id,$id,$id,$id]],
         'reservations' => ['SELECT * FROM weekly_payout_reservations WHERE statement_id=? ORDER BY payout_id', [$id]],
+        'manual_confirmations' => ['SELECT * FROM weekly_payout_manual_confirmations WHERE statement_id=? ORDER BY row_id', [$id]],
         'archive' => ['SELECT * FROM weekly_payout_reservation_archive WHERE statement_id=? ORDER BY payout_id', [$id]],
         'qualifications' => ['SELECT * FROM weekly_payout_qualifications WHERE statement_id=? ORDER BY user_id', [$id]],
         'old_qualifications' => ['SELECT * FROM weekly_payout_regeneration_qualifications WHERE statement_id=? ORDER BY regeneration_id,user_id', [$id]],
@@ -72,13 +74,18 @@ function weekly_payout_visibility_snapshot($statementId)
     $rows = q_row("SELECT COUNT(*) AS total,
                           COALESCE(SUM(CASE WHEN h.row_id IS NULL THEN 1 ELSE 0 END),0) AS current_rows,
                           COALESCE(SUM(CASE WHEN h.row_id IS NOT NULL THEN 1 ELSE 0 END),0) AS historical_rows,
-                          COALESCE(SUM(CASE WHEN (r.payout_done=1 AND
-                              (p.id IS NULL OR p.user_id<>r.user_id OR p.amount<>r.gross))
-                              OR (r.payout_done=0 AND r.payout_id IS NOT NULL) OR r.payout_done NOT IN (0,1)
+                          COALESCE(SUM(CASE WHEN r.payout_done NOT IN (0,1)
+                              OR (r.payout_done=0 AND r.payout_id IS NOT NULL)
+                              OR (r.payout_done=1 AND r.payout_id IS NULL)
+                              OR (m.row_id IS NOT NULL AND (m.statement_id<>r.statement_id
+                                  OR (r.payout_id IS NOT NULL AND m.payout_id<>r.payout_id)))
+                              OR ((r.payout_done=1 OR m.row_id IS NOT NULL)
+                                  AND (p.id IS NULL OR p.user_id<>r.user_id OR p.amount<>r.gross))
                               THEN 1 ELSE 0 END),0) AS inconsistent_links
                    FROM payout_statement_rows r
                    LEFT JOIN weekly_payout_regeneration_rows h ON h.row_id=r.id
-                   LEFT JOIN payouts p ON p.id=r.payout_id
+                   LEFT JOIN weekly_payout_manual_confirmations m ON m.row_id=r.id
+                   LEFT JOIN payouts p ON p.id=COALESCE(r.payout_id,m.payout_id)
                    WHERE r.statement_id=?", [$id]);
     // A legacy request may be linked only through a statement row; a damaged
     // row may still have a reservation. Count each linked request once.
@@ -89,9 +96,10 @@ function weekly_payout_visibility_snapshot($statementId)
                              COALESCE(SUM(p.status='rejected'),0) AS rejected,
                              COALESCE(SUM(CASE WHEN p.status='pending' THEN p.amount ELSE 0 END),0) AS pending_gross
                       FROM (SELECT payout_id FROM payout_statement_rows WHERE statement_id=? AND payout_id IS NOT NULL
+                            UNION SELECT payout_id FROM weekly_payout_manual_confirmations WHERE statement_id=?
                             UNION SELECT payout_id FROM weekly_payout_reservations WHERE statement_id=?
                             UNION SELECT payout_id FROM weekly_payout_reservation_archive WHERE statement_id=?) linked
-                      LEFT JOIN payouts p ON p.id=linked.payout_id", [$id,$id,$id]);
+                      LEFT JOIN payouts p ON p.id=linked.payout_id", [$id,$id,$id,$id]);
     $reservations = q_row("SELECT COUNT(*) AS total,COALESCE(SUM(status='reserved'),0) AS reserved,
                                  COALESCE(SUM(status='paid'),0) AS paid,COALESCE(SUM(status='released'),0) AS released,
                                  COALESCE(SUM(CASE WHEN status='reserved' THEN amount ELSE 0 END),0) AS reserved_gross

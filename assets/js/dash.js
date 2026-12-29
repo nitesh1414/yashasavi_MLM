@@ -91,6 +91,12 @@ document.addEventListener('DOMContentLoaded', function () {
         deactivate: 'Deactivate this?', toggle: 'Change the status?' };
     document.addEventListener('submit', function (e) {
         var f = e.target;
+        /* Financial forms with this attribute must confirm on submission, not
+           just on a button click: Enter and requestSubmit() also reach here. */
+        if (f.dataset.submitConfirm) {
+            if (!window.confirm(f.dataset.submitConfirm)) { e.preventDefault(); }
+            return;
+        }
         if (f.dataset.confirm) { return; } /* already confirmed by the click handler */
         var btn = e.submitter;
         if (btn && btn.dataset.confirm) { return; }

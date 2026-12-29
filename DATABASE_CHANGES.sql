@@ -1,8 +1,9 @@
 -- ===========================================================================
--- DATABASE CHANGES & DEPLOYMENT NOTES: 1.8.64 DIRECT-SPONSOR FIRST-MATCH RULE
--- Versions 1.8.65 through 1.8.67 add no schema changes; an installation
--- already upgraded to 1.8.64 does not need to run this SQL again for them.
--- Earlier installations must still follow the applicable steps below.
+-- DATABASE CHANGES & DEPLOYMENT NOTES: 1.8.68 MANUAL WEEKLY CONFIRMATIONS
+-- Versions 1.8.65 through 1.8.67 added no schema changes. Version 1.8.68
+-- adds weekly_payout_manual_confirmations. Existing 1.8.64+ installations
+-- need this additive table before deploying 1.8.68; no payout is created by
+-- the upgrade. Earlier installations must also follow the applicable steps below.
 -- Includes the 1.8.51 weekly payout and 1.8.50 income-rule foundations.
 -- Single developer handoff for all database changes in this release.
 -- ===========================================================================
@@ -21,7 +22,7 @@
 --    writers. The baseline apply locks entire input ranges and can take a long
 --    time on a large network; allow for database timeouts and capacity.
 -- 3. Select the intended database explicitly, check table engines, and execute
---    the seventeen CREATE statements and the coordination-row INSERT below. They
+--    the eighteen CREATE statements and the coordination-row INSERT below. They
 --    are additive and idempotent; MySQL DDL autocommits. Existing tables with
 --    these names must be checked against the definitions below: IF NOT EXISTS
 --    will not repair an incompatible one.
@@ -157,6 +158,21 @@
 --   Paid records the administrator's confirmation; it does NOT transfer funds.
 --   Review current eligibility/bank details when arranging payment separately;
 --   the app cannot verify an external bank transfer or reverse one.
+-- - 1.8.68 Pay All Manually confirms external payments for every remaining
+--   current report row, including uncreated requests and amounts below the
+--   normal minimum; already-paid rows are skipped. It deliberately does not
+--   recheck KYC, account status or bank completeness. Review the displayed
+--   net amounts and all external transfers before checking the acknowledgement.
+--   A read-only funding check precedes payment but does not hold new funds;
+--   coordinate competing activity. Confirmation rechecks availability, matching
+--   reservations, unallocated cutoff/current entitlement and snapshot state,
+--   including beneficiary details on linked requests. One shortfall or
+--   inconsistent row stops the entire batch with no change.
+--   Legacy holds require exact debit evidence and are never debited again;
+--   rejected/refunded legacy requests require an identifiable original refund
+--   and a fresh funded debit. Original row snapshots and prior states remain.
+--   Missing/ambiguous evidence or invalid historical net amounts must be
+--   reviewed by accounting, not guessed. Hidden/superseded rows cannot be paid.
 -- - A superadmin may regenerate an unpaid or paid current statement IN PLACE.
 --   Its ID and Weekly Payout Statements list entry stay the same. Only the
 --   outstanding cutoff-qualified amounts are rebuilt. Unpaid reservations are
@@ -192,15 +208,19 @@
 --   and can take longer for large histories. Visibility changes invalidate stale
 --   payment/regeneration forms. Authenticated panel GETs can independently
 --   generate other due weeks, including after a hide or restore redirect.
--- - Legacy report/manual pending requests were ALREADY debited and must only
---   be processed individually; never create reservations for or refund them
---   twice. A legacy weekly hold may be marked paid only when its Saturday
---   qualification is established; otherwise it stays held until reviewed or
---   explicitly rejected through the existing one-time refund path. Manual
---   requests retain their separate behavior. A superadmin can explicitly
---   release a new unpaid report's remaining reservations, with actor, reason
---   and timestamp recorded; this is not a refund or payment.
--- - NEVER roll back application code while new weekly reservations are active:
+-- - Legacy pending requests were ALREADY debited. Individual legacy processing
+--   retains the cutoff-qualification guard and the one-time refund path.
+--   Manual report confirmation can include a verified legacy hold without a
+--   second debit or a new reservation; an identifiable prior refund must be
+--   fully funded before a rejected legacy row can be paid. Separate withdrawal
+--   requests retain their existing individual behavior. A superadmin can also
+--   explicitly release a new unpaid report's remaining reservations; this is
+--   not a refund or payment.
+-- - NEVER run old financial writers alongside 1.8.68: older code ignores
+--   manual-confirmation row links and may treat paid rows as unpaid. After any
+--   manual confirmation, do not drop its audit table or roll back code without
+--   an accounting-reviewed migration that preserves every subsequent payment.
+--   NEVER roll back application code while new weekly reservations are active:
 --   older code would spend reserved funds or refund money never debited. Code
 --   before 1.8.63 also ignores hidden states and visibility form tokens, making
 --   hidden statements visible and allowing unintended actions. Even
@@ -299,7 +319,8 @@
 -- Repeat for scheduling, auto_visit, legacy, upgrade, reconciliation, rollback,
 -- multiweek, eligibility, kyc, storage, cutoff, plan_history, baseline,
 -- regeneration, regeneration_legacy, regeneration_chain, regeneration_rollback,
--- cutoff_settlement and visibility.
+-- cutoff_settlement, visibility, manual_all, manual_shortfall, manual_released,
+-- manual_rollback, manual_legacy and manual_corrupt.
 -- With Node.js and PHP CLI + PDO MySQL installed:
 --   YASH_TEST_DB=yash_test_weekly_race YASH_TEST_ALLOW_RESET=1 node tests/weekly_payouts_concurrency.mjs
 --   YASH_TEST_DB=yash_test_weekly_migration YASH_TEST_ALLOW_RESET=1 node tests/weekly_payouts_migration_test.mjs
@@ -523,6 +544,21 @@ CREATE TABLE IF NOT EXISTS weekly_payout_statement_hides (
     restored_by INT UNSIGNED NULL,
     UNIQUE KEY uq_weekly_hide_active (statement_id, active_hide),
     INDEX idx_weekly_hide_statement (statement_id, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 1.8.68: audit externally confirmed manual report payments without changing
+-- the original statement rows. Run only the CREATE below on an otherwise
+-- up-to-date 1.8.64+ site after taking a backup and stopping older writers.
+CREATE TABLE IF NOT EXISTS weekly_payout_manual_confirmations (
+    row_id INT UNSIGNED NOT NULL PRIMARY KEY,
+    payout_id INT UNSIGNED NOT NULL,
+    statement_id INT UNSIGNED NOT NULL,
+    generation_token INT UNSIGNED NOT NULL DEFAULT 0,
+    confirmed_by INT UNSIGNED NOT NULL,
+    confirmed_at DATETIME NOT NULL,
+    prior_state_json LONGTEXT NULL,
+    UNIQUE KEY uq_weekly_manual_payout (payout_id),
+    INDEX idx_weekly_manual_statement (statement_id, generation_token)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- Permanent mutex; this does NOT enable income rules or recalculate anything.

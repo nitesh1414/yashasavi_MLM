@@ -85,8 +85,10 @@ function payout_entitlement_ledger($userId)
             'desc' => 'ELIGIBLE INCOME / ADJUSTMENTS', 'cr' => max(0, $amount), 'dr' => max(0, -$amount)];
     }
     foreach (q_all("SELECT p.id, p.request_no, p.amount, p.status, p.created_at,
+                           (m.payout_id IS NOT NULL) AS manual_paid,
                            COALESCE(wr.status,ar.status) AS reservation_status, w.status AS report_status
-                    FROM payouts p LEFT JOIN weekly_payout_reservations wr ON wr.payout_id=p.id
+                    FROM payouts p LEFT JOIN weekly_payout_manual_confirmations m ON m.payout_id=p.id
+                    LEFT JOIN weekly_payout_reservations wr ON wr.payout_id=p.id
                     LEFT JOIN weekly_payout_reservation_archive ar ON ar.payout_id=p.id
                     LEFT JOIN weekly_payout_runs w ON w.statement_id=COALESCE(wr.statement_id,ar.statement_id)
                     WHERE p.user_id = ? AND p.status IN ('paid','pending')", [(int)$userId]) as $payout) {

@@ -82,7 +82,7 @@ if (is_post()) {
                           'income_recalc_runs', 'income_recalc_entries', 'weekly_payout_runs', 'weekly_payout_reservations',
                           'weekly_payout_generations', 'weekly_payout_qualifications', 'weekly_payout_regenerations',
                           'weekly_payout_regeneration_rows', 'weekly_payout_regeneration_qualifications',
-                          'weekly_payout_reservation_archive', 'weekly_payout_statement_hides'] as $table) {
+                          'weekly_payout_reservation_archive', 'weekly_payout_statement_hides', 'weekly_payout_manual_confirmations'] as $table) {
                     if ((int)q_val("SELECT COUNT(*) FROM $table") > 0) {
                         throw new RuntimeException('Wipe is blocked because business or reconciliation history exists. No data was deleted.');
                     }
@@ -350,15 +350,7 @@ $total = (int)q_val("SELECT COUNT(*) FROM users");
 <div class="card" style="max-width:860px">
     <div class="card-title">👥 Bulk Members <span class="right"><?= $total ?> members in the network</span></div>
 
-    <div class="alert alert-warning">
-        <b>Generate</b> creates many members at once with shared contact details (e.g. one team/company list)
-        on the chosen leg of an anchor member — one below another on the extreme side of that leg,
-        exactly like normal registrations (the entered sponsor stays the introducer of every member).
-        <b>Straight Lines</b> is the one-time setup tool: it places members one below another on the
-        left and right of a sponsor (the member above is the sponsor).
-        <b>Wipe</b> deletes <u>every member except the company root</u> only when the entire network has no
-        business or reconciliation history. It is blocked once orders, BV, earnings, payouts or an audit exist. All actions are irreversible — use with care.
-    </div>
+    <div class="alert alert-warning"><b>Warning:</b> Bulk actions are irreversible. Wipe is restricted to an unused network.</div>
 
     <form method="post" class="mt-2">
         <?= csrf_field() ?>
@@ -393,10 +385,7 @@ $total = (int)q_val("SELECT COUNT(*) FROM users");
             </div>
             <div class="form-group">
                 <label>Password</label>
-                <div class="form-hint" style="margin-top:8px">
-                    🔐 Each member's initial password is their own <b>User ID</b> (e.g. <b>YSH100002</b>),
-                    exactly like a normal registration.
-                </div>
+                <div class="form-hint panel-status" style="margin-top:8px">Initial password: <b>User ID</b></div>
             </div>
             <div class="form-group">
                 <label>&nbsp;</label>
@@ -418,13 +407,7 @@ $total = (int)q_val("SELECT COUNT(*) FROM users");
 
     <div class="card-title">➖ Straight Lines <span class="right" style="font-weight:400">one-time setup</span></div>
 
-    <div class="alert alert-warning">
-        Creates <b>two straight lines</b> below the sponsor: the first member takes the sponsor's LEFT
-        (or RIGHT) position, and every next member is placed <b>directly below the previous one</b> —
-        the member above automatically becomes their sponsor. Example: 250 on the left + 250 on the right.
-        This is a <b>one-time setup activity</b> — after it, every new registration below the lines
-        follows the normal MLM placement and commission logic.
-    </div>
+    <div class="panel-status">One-time setup</div>
     <?php
     $seed = json_decode(setting('line_seed', ''), true);
     if ($seed && !empty($seed['at'])): ?>
@@ -447,7 +430,7 @@ $total = (int)q_val("SELECT COUNT(*) FROM users");
             </div>
             <div class="form-group">
                 <label>&nbsp;</label>
-                <span style="display:flex;align-items:center;height:38px;font-size:13px;color:var(--ink-soft)">
+                <span class="panel-description" style="display:flex;align-items:center;height:38px;font-size:13px;color:var(--ink-soft)">
                     1st member → sponsor's LEFT / RIGHT position, then one below another
                 </span>
             </div>
@@ -473,10 +456,7 @@ $total = (int)q_val("SELECT COUNT(*) FROM users");
             </div>
             <div class="form-group">
                 <label>Password</label>
-                <div class="form-hint" style="margin-top:8px">
-                    🔐 Each member's initial password is their own <b>User ID</b> (e.g. <b>YSH100002</b>),
-                    exactly like a normal registration.
-                </div>
+                <div class="form-hint panel-status" style="margin-top:8px">Initial password: <b>User ID</b></div>
             </div>
             <div class="form-group">
                 <label>&nbsp;</label>
@@ -501,11 +481,7 @@ $total = (int)q_val("SELECT COUNT(*) FROM users");
         <?= csrf_field() ?>
         <input type="hidden" name="action" value="wipe">
         <b>Danger zone</b>
-        <p style="font-size:13px;color:var(--ink-soft);margin:6px 0 12px">
-            Deletes every member except the company root (<?= e($rootUser ?: '—') ?>) only on an unused network.
-            It is blocked if any order, BV, commission, wallet, payout or reconciliation history exists.
-            Member IDs then start from the beginning again (next member: <?= e('YSH' . (100000 + (int)($root['id'] ?? 0) + 1)) ?>).
-        </p>
+        <p class="panel-status" style="font-size:13px;margin:6px 0 12px">Permanent: removes every member except the root. Unused networks only.</p>
         <button class="btn btn-danger" type="submit" data-confirm="DELETE EVERY member except the company root on this unused network? This cannot be undone.">🗑️ Wipe Unused Network (keep root)</button>
     </form>
 </div>

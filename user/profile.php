@@ -177,7 +177,7 @@ $u = current_user(); // refreshed
             </div>
             <p class="form-hint">Documents uploaded at registration. Contact support to re-upload if a document is rejected.</p>
             <?php else: ?>
-            <p style="font-size:13px;color:var(--ink-soft)">No KYC documents on file. Please contact support to complete your KYC.</p>
+            <p style="font-size:13px;color:var(--ink-soft)">No KYC documents on file.</p>
             <?php endif; ?>
         </div>
 

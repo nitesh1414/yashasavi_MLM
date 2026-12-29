@@ -57,7 +57,7 @@ $admPct = rtrim(rtrim(number_format((float)$plan['admin_charge_percent'], 2, '.'
     <div class="card-title">
         📅 Incentive Payout Report (Weekly)
         <span class="right" style="font-size:11px;color:var(--ink-soft)">
-            Weeks run Sunday → Saturday · illustrative rates: TDS <?= e($tdsPct) ?>% + admin <?= e($admPct) ?>%
+            Estimates · TDS <?= e($tdsPct) ?>% · admin <?= e($admPct) ?>%
         </span>
     </div>
     <p class="form-hint" style="margin:4px 0 10px">
@@ -71,7 +71,7 @@ $admPct = rtrim(rtrim(number_format((float)$plan['admin_charge_percent'], 2, '.'
     <?php if (!$rows): ?>
         <div class="empty-state">
             <span class="es-ico">📅</span>
-            <p>No incentive payout yet. Your weekly income appears here once your first completed week ends.</p>
+            <p>No incentive payout yet.</p>
             <a class="btn btn-primary mt-2" href="shop.php">Start Earning</a>
         </div>
     <?php else: ?>

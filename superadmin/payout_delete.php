@@ -72,7 +72,7 @@ require __DIR__ . '/../includes/dash_header.php';
         <?php endif; ?>
         Members can still see their own statement and payment status.
     </div>
-    <p>Review the linked records below. They will all remain in place.</p>
+    <p class="panel-description">Review the linked records below. They will all remain in place.</p>
     <div class="table-wrap" style="box-shadow:none">
         <table class="kv-table" style="width:100%">
             <tr><td>Weekly run</td><td><?php if (!$run): ?>No run marker<?php elseif ($run['statement_id'] && (int)$run['statement_id'] !== $id): ?>Current statement for this week: #<?= (int)$run['statement_id'] ?> (<?= e($run['status']) ?>)<?php else: ?><?= e(ucfirst(str_replace('_', ' ', $run['status']))) ?><?php endif; ?></td></tr>
@@ -89,7 +89,7 @@ require __DIR__ . '/../includes/dash_header.php';
         <p class="alert alert-danger"><?= (int)$rows['inconsistent_links'] ?> statement row(s) have inconsistent payout links; <?= (int)$payouts['missing'] ?> linked request(s) are missing. Hiding will not repair or remove these records; ask accounting to review them.</p>
     <?php endif; ?>
     <?php if ($isHidden): ?>
-        <p>This statement is already hidden. You can restore it without changing its linked records.</p>
+        <p class="panel-status">Statement status: Hidden.</p>
         <form method="post" class="inline-form">
             <?= csrf_field() ?><input type="hidden" name="action" value="restore"><input type="hidden" name="id" value="<?= (int)$id ?>"><input type="hidden" name="hide_id" value="<?= (int)$latestHide['id'] ?>">
             <button type="submit" class="btn btn-outline">Restore Statement</button>

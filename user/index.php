@@ -107,7 +107,7 @@ require __DIR__ . '/../includes/dash_header.php';
             <dialog id="referral-qr-dialog" class="md-qr-dialog" role="dialog" aria-labelledby="referral-qr-title">
                 <div class="md-qr-dialog-head"><h2 id="referral-qr-title">Scan to join</h2><button type="button" id="referral-qr-close" aria-label="Close QR code">×</button></div>
                 <div id="referral-qr-large" class="md-qr-large" role="img" aria-label="Referral registration QR code">QR unavailable</div>
-                <p>Scan this code to open your registration link.</p>
+                <p class="panel-description">Scan this code to open your registration link.</p>
             </dialog>
         </article>
     </section>
@@ -167,9 +167,8 @@ require __DIR__ . '/../includes/dash_header.php';
 
     <?php if (!income_can_earn($u, $plan)): ?>
     <div class="alert alert-warning">
-        ⚠️ Your account is <b>not activated</b> yet. Purchase products worth at least
-        <b><?= e($plan['activation_bv']) ?> BV</b> (lifetime) from the <a href="shop.php"><b>Shop</b></a> to activate your
-        account and start earning commissions. Current self BV: <b><?= bv($u['self_bv']) ?></b>.
+        ⚠️ Account: <b>Not activated</b> · Self BV: <b><?= bv($u['self_bv']) ?></b> ·
+        Required BV: <b><?= e($plan['activation_bv']) ?></b> · <a href="shop.php"><b>Shop</b></a>
     </div>
     <?php endif; ?>
 
@@ -310,7 +309,9 @@ require __DIR__ . '/../includes/dash_header.php';
 
         <div class="card">
             <div class="card-title"><i class="fas fa-university" aria-hidden="true"></i> Payout Status <a class="right" href="payout-balance.php">View all →</a></div>
-            <?php $payouts = q_all("SELECT p.*, COALESCE(wr.status,ar.status) AS reservation_status, w.status AS report_status FROM payouts p
+            <?php $payouts = q_all("SELECT p.*, (m.payout_id IS NOT NULL) AS manual_paid,
+                                          COALESCE(wr.status,ar.status) AS reservation_status, w.status AS report_status FROM payouts p
+                                   LEFT JOIN weekly_payout_manual_confirmations m ON m.payout_id=p.id
                                    LEFT JOIN weekly_payout_reservations wr ON wr.payout_id=p.id
                                    LEFT JOIN weekly_payout_reservation_archive ar ON ar.payout_id=p.id
                                    LEFT JOIN weekly_payout_runs w ON w.statement_id=COALESCE(wr.statement_id,ar.statement_id)

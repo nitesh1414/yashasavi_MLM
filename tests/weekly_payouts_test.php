@@ -6,7 +6,8 @@
  * Repeat for scheduling, auto_visit, legacy, upgrade, reconciliation, rollback,
  * multiweek, eligibility, kyc, storage, cutoff, plan_history, baseline,
  * regeneration, regeneration_legacy, regeneration_chain, regeneration_rollback,
- * cutoff_settlement, and visibility.
+ * cutoff_settlement, visibility, manual_all, manual_shortfall, manual_released,
+ * manual_rollback, manual_legacy, and manual_corrupt.
  * Each scenario drops and reseeds all application tables in its test database.
  */
 define('YASH_CLI', true);
@@ -24,7 +25,8 @@ require __DIR__ . '/../install/seed.php';
 $scenario = defined('WEEKLY_TEST_SCENARIO') ? WEEKLY_TEST_SCENARIO : ($argv[1] ?? '');
 $scenarios = ['lifecycle', 'scheduling', 'auto_visit', 'legacy', 'upgrade', 'reconciliation', 'rollback', 'multiweek',
     'eligibility', 'kyc', 'storage', 'cutoff', 'plan_history', 'baseline', 'regeneration', 'regeneration_legacy',
-    'regeneration_chain', 'regeneration_rollback', 'cutoff_settlement', 'visibility'];
+    'regeneration_chain', 'regeneration_rollback', 'cutoff_settlement', 'visibility',
+    'manual_all', 'manual_shortfall', 'manual_released', 'manual_rollback', 'manual_legacy', 'manual_corrupt'];
 if (!in_array($scenario, $scenarios, true)) {
     fwrite(STDERR, 'Choose a scenario: ' . implode(', ', $scenarios) . "\n"); exit(1);
 }
@@ -119,7 +121,7 @@ function w_visibility_financial_digest()
         'weekly_payout_qualifications'=>'statement_id,user_id', 'weekly_payout_regenerations'=>'id',
         'weekly_payout_regeneration_rows'=>'row_id', 'weekly_payout_regeneration_qualifications'=>'regeneration_id,user_id',
         'weekly_payout_reservation_archive'=>'payout_id', 'weekly_payout_bv_baselines'=>'user_id',
-        'weekly_payout_plan_history'=>'id', 'bv_logs'=>'id'];
+        'weekly_payout_plan_history'=>'id', 'weekly_payout_manual_confirmations'=>'row_id', 'bv_logs'=>'id'];
     $state = [];
     foreach ($tables as $table => $order) { $state[$table] = q_all("SELECT * FROM $table ORDER BY $order"); }
     return hash('sha256', weekly_payout_audit_json($state));
@@ -314,7 +316,7 @@ if ($scenario === 'upgrade') {
     $payoutHash = w_digest('SELECT * FROM payouts ORDER BY id');
     $statementHash = w_digest('SELECT * FROM payout_statements ORDER BY id');
     $rowHash = w_digest('SELECT * FROM payout_statement_rows ORDER BY id');
-    foreach (['weekly_payout_statement_hides','weekly_payout_reservation_archive','weekly_payout_regeneration_qualifications','weekly_payout_regeneration_rows','weekly_payout_regenerations',
+    foreach (['weekly_payout_manual_confirmations','weekly_payout_statement_hides','weekly_payout_reservation_archive','weekly_payout_regeneration_qualifications','weekly_payout_regeneration_rows','weekly_payout_regenerations',
               'weekly_payout_qualifications','weekly_payout_generations','weekly_payout_plan_history',
               'weekly_payout_bv_baselines','weekly_payout_reservations','weekly_payout_runs'] as $table) {
         db()->exec('DROP TABLE ' . $table);
@@ -324,8 +326,8 @@ if ($scenario === 'upgrade') {
     w_check($failed, 'missing reservation storage fails closed');
     w_eq(q_val('SELECT wallet_balance FROM users WHERE id=1'), 400, 'missing storage cannot cause a partial debit');
     $sql = file_get_contents(__DIR__ . '/../DATABASE_CHANGES.sql');
-    preg_match_all('/CREATE TABLE IF NOT EXISTS (?:weekly_payout_runs|weekly_payout_reservations|weekly_payout_bv_baselines|weekly_payout_plan_history|weekly_payout_generations|weekly_payout_qualifications|weekly_payout_regenerations|weekly_payout_regeneration_rows|weekly_payout_regeneration_qualifications|weekly_payout_reservation_archive|weekly_payout_statement_hides)\s*\(.*?\) ENGINE=InnoDB[^;]*;/s', $sql, $matches);
-    w_eq(count($matches[0]), 11, 'deployment SQL defines weekly storage, evidence, history and visibility tables');
+    preg_match_all('/CREATE TABLE IF NOT EXISTS (?:weekly_payout_runs|weekly_payout_reservations|weekly_payout_bv_baselines|weekly_payout_plan_history|weekly_payout_generations|weekly_payout_qualifications|weekly_payout_regenerations|weekly_payout_regeneration_rows|weekly_payout_regeneration_qualifications|weekly_payout_reservation_archive|weekly_payout_statement_hides|weekly_payout_manual_confirmations)\s*\(.*?\) ENGINE=InnoDB[^;]*;/s', $sql, $matches);
+    w_eq(count($matches[0]), 12, 'deployment SQL defines weekly storage, evidence, history, visibility and manual confirmation tables');
     foreach ([1, 2] as $attempt) { foreach ($matches[0] as $ddl) { db()->exec($ddl); } }
     w_eq(w_digest('SELECT * FROM payouts ORDER BY id'), $payoutHash, 'additive migration preserves legacy payout records');
     w_eq(w_digest('SELECT * FROM payout_statements ORDER BY id'), $statementHash, 'additive migration preserves legacy statement headers');
@@ -502,6 +504,16 @@ if ($scenario === 'storage') {
     catch (RuntimeException $ex) { w_check(strpos($ex->getMessage(), 'weekly_payout_statement_hides') !== false, 'missing visibility history is refused'); }
     foreach (install_schema() as $ddl) {
         if (strpos($ddl, 'CREATE TABLE IF NOT EXISTS weekly_payout_statement_hides') === 0) { db()->exec($ddl); }
+    }
+    db()->exec('ALTER TABLE weekly_payout_manual_confirmations ENGINE=MyISAM');
+    try { debit_wallet(1, 1, 'admin', null, 'Test'); w_check(false, 'nontransactional manual confirmation storage must fail'); }
+    catch (RuntimeException $ex) { w_check(strpos($ex->getMessage(), 'weekly_payout_manual_confirmations') !== false, 'nontransactional manual confirmation storage is refused'); }
+    db()->exec('ALTER TABLE weekly_payout_manual_confirmations ENGINE=InnoDB');
+    db()->exec('DROP TABLE weekly_payout_manual_confirmations');
+    try { debit_wallet(1, 1, 'admin', null, 'Test'); w_check(false, 'missing manual confirmation storage must fail'); }
+    catch (RuntimeException $ex) { w_check(strpos($ex->getMessage(), 'weekly_payout_manual_confirmations') !== false, 'missing manual confirmation storage is refused'); }
+    foreach (install_schema() as $ddl) {
+        if (strpos($ddl, 'CREATE TABLE IF NOT EXISTS weekly_payout_manual_confirmations') === 0) { db()->exec($ddl); }
     }
     db()->exec('DROP TABLE weekly_payout_regeneration_rows');
     try { debit_wallet(1, 1, 'admin', null, 'Test'); w_check(false, 'missing audit storage must fail'); }
@@ -1021,5 +1033,7 @@ if ($scenario === 'visibility') {
         && q_val('SELECT status FROM weekly_payout_runs WHERE period_end=?',[$legacySat]) === 'legacy',
         'a later scheduler attempt marks the hidden legacy week covered without a new statement or reservation');
 }
+
+require __DIR__ . '/weekly_manual_scenarios.php';
 
 echo "OK: $scenario ($checks checks)\n";

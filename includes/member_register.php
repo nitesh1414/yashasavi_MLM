@@ -205,12 +205,12 @@ function member_register_render_form($f, $errors, $prefill, $opts)
             <div class="form-group">
                 <?php if ($opts['area'] === 'user'): ?>
                     <label>Network position</label>
-                    <div class="form-hint"><?= !empty($prefill['from_tree']) ? 'Selected from your tree.' : 'Selected within your network.' ?></div>
+                    <div class="form-hint panel-status"><?= !empty($prefill['from_tree']) ? 'Selected from tree' : 'Selected' ?></div>
                 <?php else: ?>
                     <label for="sponsor">Sponsor / Parent ID</label>
                     <input class="form-control" type="text" name="sponsor" id="sponsor"
                            value="<?= e($f['sponsor']) ?>" placeholder="Optional — empty places under company root" data-sponsor-api="<?= e(url('api.php')) ?>">
-                    <div class="form-hint" id="sponsor_name"><?= $sponsorRow ? '✓ ' . e($sponsorRow['full_name']) : 'Leave empty to place the new member under the company root.' ?></div>
+                    <div class="form-hint" id="sponsor_name"><?= $sponsorRow ? '✓ ' . e($sponsorRow['full_name']) : '' ?></div>
                 <?php endif; ?>
             </div>
             <div class="form-group">
@@ -330,12 +330,12 @@ function member_register_render_form($f, $errors, $prefill, $opts)
             <div class="form-group">
                 <label>PAN Card Image</label>
                 <input class="form-control" type="file" name="pan_card" accept=".jpg,.jpeg,.png,.webp,.gif">
-                <div class="form-hint">Clear photo/scan of the PAN card (JPG, PNG or WEBP, max <?= MAX_UPLOAD_MB ?> MB).</div>
+                <div class="form-hint panel-status">JPG, PNG, GIF or WEBP · max <?= MAX_UPLOAD_MB ?> MB</div>
             </div>
             <div class="form-group">
                 <label>Aadhaar Card Image</label>
                 <input class="form-control" type="file" name="aadhaar_card" accept=".jpg,.jpeg,.png,.webp,.gif">
-                <div class="form-hint">Clear photo/scan of the Aadhaar card (JPG, PNG or WEBP, max <?= MAX_UPLOAD_MB ?> MB).</div>
+                <div class="form-hint panel-status">JPG, PNG, GIF or WEBP · max <?= MAX_UPLOAD_MB ?> MB</div>
             </div>
         </div>
 

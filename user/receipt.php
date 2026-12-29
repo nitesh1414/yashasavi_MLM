@@ -13,20 +13,24 @@ if (!$st) {
 /* Own current row, or the most recent historical row if this member is no
  * longer included after regeneration. Never expose another member's rows. */
 $mine = q_row(
-    "SELECT r.*, p.status AS payout_status, p.paid_at AS payout_paid_at, p.reject_reason AS payout_reason,
+    "SELECT r.*, CASE WHEN m.row_id IS NOT NULL THEN 1 ELSE r.payout_done END AS payout_done,
+            COALESCE(r.payout_id,m.payout_id) AS payout_id, (m.row_id IS NOT NULL) AS manual_paid,
+            p.status AS payout_status, p.paid_at AS payout_paid_at, p.reject_reason AS payout_reason,
             history.regeneration_id AS history_id, old.statement_json AS history_statement_json,
             CASE WHEN history.row_id IS NOT NULL THEN
                 CASE WHEN old.previous_status IN ('unpaid','in_process','paid') THEN old.previous_status END
               ELSE COALESCE(w.status,CASE WHEN successor.source_status IN ('unpaid','in_process','paid') THEN successor.source_status END) END AS report_status,
             COALESCE(wr.status,ar.status) AS reservation_status
      FROM payout_statement_rows r
-     LEFT JOIN payouts p ON p.id = r.payout_id AND p.user_id = r.user_id
+     LEFT JOIN weekly_payout_manual_confirmations m ON m.row_id=r.id AND m.statement_id=r.statement_id
+          AND (r.payout_id IS NULL OR m.payout_id=r.payout_id)
+     LEFT JOIN payouts p ON p.id = COALESCE(r.payout_id,m.payout_id) AND p.user_id = r.user_id
      LEFT JOIN weekly_payout_runs w ON w.statement_id=r.statement_id
      LEFT JOIN weekly_payout_generations successor ON successor.source_statement_id=r.statement_id
      LEFT JOIN weekly_payout_regeneration_rows history ON history.row_id=r.id
      LEFT JOIN weekly_payout_regenerations old ON old.id=history.regeneration_id
-     LEFT JOIN weekly_payout_reservations wr ON wr.payout_id=r.payout_id AND wr.user_id=r.user_id AND wr.statement_id=r.statement_id
-     LEFT JOIN weekly_payout_reservation_archive ar ON ar.payout_id=r.payout_id AND ar.user_id=r.user_id AND ar.statement_id=r.statement_id
+     LEFT JOIN weekly_payout_reservations wr ON wr.payout_id=COALESCE(r.payout_id,m.payout_id) AND wr.user_id=r.user_id AND wr.statement_id=r.statement_id
+     LEFT JOIN weekly_payout_reservation_archive ar ON ar.payout_id=COALESCE(r.payout_id,m.payout_id) AND ar.user_id=r.user_id AND ar.statement_id=r.statement_id
      WHERE r.statement_id = ? AND r.user_id = ?
      ORDER BY (history.row_id IS NULL) DESC,r.id DESC LIMIT 1",
     [$st['id'], $u['id']]
@@ -40,14 +44,18 @@ if ($mine['history_id']) {
     $oldHeader = json_decode((string)$mine['history_statement_json'], true);
     $displayRunTs = is_array($oldHeader) && weekly_valid_timestamp($oldHeader['run_ts'] ?? null) ? $oldHeader['run_ts'] : null;
 }
-$earlierPayouts = q_all("SELECT r.id,r.gross,r.tds,r.admin_charge,r.net,r.payout_done,r.reason,
+$earlierPayouts = q_all("SELECT r.id,r.gross,r.tds,r.admin_charge,r.net,
+                               CASE WHEN m.row_id IS NOT NULL THEN 1 ELSE r.payout_done END AS payout_done,
+                               (m.row_id IS NOT NULL) AS manual_paid,r.reason,
                                p.request_no,p.status AS payout_status,p.paid_at AS payout_paid_at,p.reject_reason AS payout_reason,
                                CASE WHEN h.previous_status IN ('unpaid','in_process','paid') THEN h.previous_status END AS report_status,
                                ar.status AS reservation_status,h.regenerated_at
                         FROM weekly_payout_regeneration_rows link
                         JOIN weekly_payout_regenerations h ON h.id=link.regeneration_id
                         JOIN payout_statement_rows r ON r.id=link.row_id AND r.statement_id=h.statement_id
-                        JOIN payouts p ON p.id=r.payout_id AND p.user_id=r.user_id
+                        LEFT JOIN weekly_payout_manual_confirmations m ON m.row_id=r.id AND m.statement_id=r.statement_id
+                             AND (r.payout_id IS NULL OR m.payout_id=r.payout_id)
+                        JOIN payouts p ON p.id=COALESCE(r.payout_id,m.payout_id) AND p.user_id=r.user_id
                         LEFT JOIN weekly_payout_reservation_archive ar ON ar.payout_id=p.id AND ar.regeneration_id=h.id
                         WHERE r.statement_id=? AND r.user_id=? AND r.id<>?
                         ORDER BY h.id DESC,r.id DESC", [$st['id'],$u['id'],$mine['id']]);
@@ -84,13 +92,13 @@ require __DIR__ . '/../includes/dash_header.php';
             &nbsp;·&nbsp; Receipt of: <b><?= e($u['username']) ?></b>
         </div>
         <?php if ($st['superseded_by']): ?>
-            <div><b>Historical / superseded statement. Your original payout status remains shown below.</b></div>
+            <div><b>Historical / superseded statement</b></div>
         <?php elseif ($mine['history_id']): ?>
-            <div><b>Earlier historical payout on this statement; its current payout status remains shown below.</b></div>
+            <div><b>Earlier historical payout</b></div>
         <?php elseif ((int)$st['regeneration_count'] > 0): ?>
-            <div><b>This same statement was regenerated; earlier paid or held requests are not paid again.</b></div>
+            <div><b>Regenerated statement</b></div>
         <?php elseif ($st['source_statement_id']): ?>
-            <div><b>Outstanding-only revision; earlier paid or held requests are not paid again.</b></div>
+            <div><b>Outstanding-only revision</b></div>
         <?php endif; ?>
     </div>
 
@@ -117,14 +125,13 @@ require __DIR__ . '/../includes/dash_header.php';
         <?php if ($mine['payout_status'] === 'paid' && $mine['payout_paid_at']): ?>
             <div style="margin-top:6px;font-size:13px">Marked paid on <?= e(dmy($mine['payout_paid_at'], true)) ?>.</div>
         <?php elseif (!empty($mine['payout_reason'])): ?>
-            <div style="margin-top:6px;font-size:13px"><?= e(member_private_text($mine['payout_reason'])) ?><?php if ($mine['reservation_status'] === 'released'): ?> The reservation was not a wallet debit, so no refund was needed.<?php endif; ?></div>
+            <div style="margin-top:6px;font-size:13px"><?= e(member_private_text($mine['payout_reason'])) ?></div>
         <?php elseif (!(int)$mine['payout_done']): ?>
-            <div style="margin-top:6px;font-size:13px"><?= e(member_private_text($mine['reason'])) ?>
-                No payout was created and the displayed deductions were not applied.</div>
+            <div style="margin-top:6px;font-size:13px"><?= e(member_private_text($mine['reason'])) ?></div>
         <?php elseif ($mine['reservation_status'] === 'reserved'): ?>
-            <div style="margin-top:6px;font-size:13px">The gross amount is reserved in your wallet, not yet debited.</div>
+            <div style="margin-top:6px;font-size:13px">Wallet: Reserved</div>
         <?php endif; ?>
-        <div style="margin-top:6px;font-size:13px">Amounts above are the statement snapshot. The status is current. Marking paid records payment; it does not itself send a bank transfer.</div>
+        <div class="panel-description" style="margin-top:6px;font-size:13px">Amounts above are the statement snapshot. The status is current. Marking paid records payment; it does not itself send a bank transfer.</div>
     </div>
 
     <?php if ($earlierPayouts): ?>
@@ -143,7 +150,7 @@ require __DIR__ . '/../includes/dash_header.php';
     <?php endif; ?>
 
     <div class="receipt-signatures" style="display:flex;justify-content:space-between;align-items:flex-end;margin-top:46px">
-        <div style="font-size:12px;color:var(--ink-soft)">Computer generated receipt — no signature required.</div>
+        <div class="panel-description" style="font-size:12px;color:var(--ink-soft)">Computer generated receipt — no signature required.</div>
         <div style="text-align:center">
             <div style="border-top:1px solid #000;padding-top:6px;min-width:200px;font-size:13px;font-weight:600">For Yashasavi Veda Herbals Private Limited</div>
             <div style="font-size:11.5px;color:var(--ink-soft)">Authorised Signatory</div>
