@@ -23,8 +23,8 @@ super-admin MLM management console, in one self-contained PHP + MySQL codebase w
 - Earnings breakdown (sponsor / matching / first-match / rank), wallet statement
 - Payout requests with recorded TDS and admin deductions; current-rate estimates are labelled separately
 - Profile (personal / bank / KYC) and password management
-- Sponsor and upline details are omitted from member-panel network views; superadmins
-  retain the full relationships
+- Dashboard and profile show the member's current direct sponsor ID and name;
+  other upline relationships remain private, while superadmins retain full visibility
 
 **CMS admin** (`admin/`)
 - Pages (CKEditor WYSIWYG, SEO fields, menu ordering), Products (images, MRP/DP/BV,
@@ -107,13 +107,17 @@ and rollback procedure in [DATABASE_CHANGES.sql](DATABASE_CHANGES.sql).
 
 ## Member-panel privacy
 
-Member profiles, teams and trees do not show sponsor or placement-parent identities.
-Downline and direct-referral views remain available; when a member is both a current
-upline and a downline after a relationship change, their tree position is anonymous.
-The superadmin panel retains the full network details. Public referral registration
-still accepts a supplied sponsor ID, but public/member sponsor lookup only verifies
-it; names and resolved member IDs are returned only to an active superadmin. Validation
-still reveals whether a supplied identifier belongs to an active account.
+A member's dashboard and profile show the current direct sponsor's member ID and name.
+A dash indicates no sponsor; if the saved sponsor record is missing, the fields say
+“Unavailable”. If the sponsor is also the placement parent, their identity is visible
+as the sponsor. Other upline and placement-parent relationships remain private in the
+member panel. Downline and direct-referral views remain available; when a member is
+both an upline and a downline after a relationship change, their tree position is
+anonymous. The superadmin panel retains the full network details. Public referral
+registration still accepts a supplied sponsor ID, but public/member sponsor lookup
+only verifies it; identity fields from that lookup are returned only to an active
+superadmin. Validation still reveals whether a supplied identifier belongs to an
+active account.
 
 Because historic relationships and former names are not fully recorded, arbitrary
 commission, wallet, payout, order and KYC notes cannot be reliably redacted. The
@@ -122,9 +126,9 @@ and directs members to support for other details. Original notes and financial r
 are unchanged and remain available to superadmins. Registration success share cards
 also omit sponsor details.
 
-Version 1.8.65 adds no database migration when upgrading from 1.8.64. Earlier
-installations still require the applicable schema upgrades and precautions in
-[DATABASE_CHANGES.sql](DATABASE_CHANGES.sql); deploy the complete code together.
+Versions 1.8.65 and 1.8.66 add no database migration when upgrading from 1.8.64.
+Earlier installations still require the applicable schema upgrades and precautions
+in [DATABASE_CHANGES.sql](DATABASE_CHANGES.sql); deploy the complete code together.
 
 ## Requirements
 
@@ -382,11 +386,11 @@ YASH_TEST_DB=yash_test_privacy YASH_TEST_ALLOW_WRITES=1 \
 ```
 
 The site and test must use the same database; `DB_HOST`, `DB_PORT`, `DB_USER` and
-`DB_PASS` can be set for the Node connection. The test verifies raw responses,
-independent sponsor/placement chains, historical notes, superadmin visibility,
-registration, authorization, tree connectors and mobile/no-JavaScript behavior.
-The first command drops and reseeds every application table. Do not use a real
-or shared database.
+`DB_PASS` can be set for the Node connection. The test verifies the current sponsor
+display, changed or missing sponsors, raw responses, independent sponsor/placement
+chains, historical notes, superadmin visibility, registration, authorization, tree
+connectors and mobile/no-JavaScript behavior. The first command drops and reseeds
+every application table. Do not use a real or shared database.
 
 ## Dashboard regression tests
 

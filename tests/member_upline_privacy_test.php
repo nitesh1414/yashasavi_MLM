@@ -13,7 +13,8 @@ for ($id = 1; $id <= 1205; $id++) {
 $fixture[1200]['placement_id'] = 3001;
 $fixture[3001] = ['id' => 3001, 'placement_id' => 3002, 'sponsor_id' => 0];
 $fixture[3002] = ['id' => 3002, 'placement_id' => 3001, 'sponsor_id' => 0];
-$fixture[2001] = ['id' => 2001, 'placement_id' => 0, 'sponsor_id' => 2002];
+$fixture[2001] = ['id' => 2001, 'placement_id' => 0, 'sponsor_id' => 2002,
+    'username' => 'YSH002001', 'full_name' => 'Current Sponsor'];
 $fixture[2002] = ['id' => 2002, 'placement_id' => 0, 'sponsor_id' => 2001];
 $batchQueries = 0; $singleQueries = 0; $checks = 0;
 function q_all($sql, $params = [])
@@ -32,7 +33,11 @@ function q_row($sql, $params = [])
     global $fixture, $singleQueries;
     if (strpos($sql, 'FROM users WHERE id =') === false) { throw new RuntimeException('Unexpected single lookup'); }
     $singleQueries++;
-    return $fixture[(int)$params[0]] ?? null;
+    $row = $fixture[(int)$params[0]] ?? null;
+    if ($row && strpos($sql, 'SELECT username, full_name FROM users') === 0) {
+        return ['username' => $row['username'], 'full_name' => $row['full_name']];
+    }
+    return $row;
 }
 function privacy_check($ok, $message)
 {
@@ -51,6 +56,14 @@ privacy_check(count($upline) === 1209 && isset($upline[1], $upline[1205], $uplin
 privacy_check($batchQueries === 3 && $singleQueries === 4, 'deep placement paths are batched and cycles terminate');
 privacy_check(member_upline_users($viewer) === $upline && $batchQueries === 3 && $singleQueries === 4,
     'repeated membership checks use the per-request cache');
+
+privacy_check(member_current_sponsor($viewer) === ['username' => 'YSH002001', 'full_name' => 'Current Sponsor'],
+    'the direct sponsor lookup returns only the current sponsor ID and name');
+$queriesBeforeEmpty = $singleQueries;
+privacy_check(member_current_sponsor(['sponsor_id' => null]) === null && $singleQueries === $queriesBeforeEmpty,
+    'members without sponsors need no lookup');
+privacy_check(member_current_sponsor(['sponsor_id' => 999999]) === null && $singleQueries === $queriesBeforeEmpty + 1,
+    'a missing sponsor record does not invent a sponsor');
 
 $fixed = 'KYC or bank details are incomplete; income remains unpaid.';
 privacy_check(member_private_text($fixed) === $fixed, 'fixed system payout reasons remain available');

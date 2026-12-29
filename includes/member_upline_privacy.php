@@ -1,10 +1,11 @@
 <?php
 /**
- * Upline identities are available to superadmins, not in the member panel.
- * Sponsorship and placement are independent, so follow both chains. A person
- * may even be an upline in one chain and a downline in the other after an
- * administrator changes relationships. Never expose that person as a team or
- * tree member merely because they also appear below the viewer.
+ * The member's direct sponsor is shown separately on their dashboard and
+ * profile. Other upline relationships remain private. Sponsorship and
+ * placement are independent, so follow both chains. A person may even be an
+ * upline in one chain and a downline in the other after a relationship change;
+ * never expose that relationship as a team or tree member merely because they
+ * also appear below the viewer.
  *
  * @return array<int,bool> current upline IDs as a membership set
  */
@@ -54,6 +55,20 @@ function member_upline_users(array $member)
     }
 
     return $cache[$memberId] = array_fill_keys(array_keys($users), true);
+}
+
+/**
+ * Return only the current direct sponsor's member ID and name for the
+ * supplied member row. Callers must authenticate the member first. A missing
+ * sponsor record is distinct from a member without a sponsor; the caller can
+ * use sponsor_id to distinguish them. Blocked sponsors remain current sponsors.
+ */
+function member_current_sponsor(array $member)
+{
+    $sponsorId = (int)($member['sponsor_id'] ?? 0);
+    return $sponsorId > 0
+        ? q_row('SELECT username, full_name FROM users WHERE id = ?', [$sponsorId])
+        : null;
 }
 
 /**

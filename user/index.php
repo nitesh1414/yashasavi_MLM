@@ -6,6 +6,8 @@ require_once __DIR__ . '/../includes/member_dashboard.php';
 require_once __DIR__ . '/../includes/dashboard_milestones.php';
 require_once __DIR__ . '/../includes/rank_icons.php';
 $u = require_user();
+$sponsor = member_current_sponsor($u);
+$sponsorFallback = empty($u['sponsor_id']) ? '—' : 'Unavailable';
 $wallet = weekly_wallet_snapshot($u['id']);
 $u['wallet_balance'] = $wallet['wallet_balance'];
 $u['total_withdrawn'] = $wallet['total_withdrawn'];
@@ -74,6 +76,8 @@ require __DIR__ . '/../includes/dash_header.php';
             <dl class="md-profile-grid">
                 <div><dt>Member ID</dt><dd><?= e($u['username']) ?></dd></div>
                 <div><dt>Name</dt><dd><?= e($u['full_name']) ?></dd></div>
+                <div><dt>Sponsor ID</dt><dd data-current-sponsor-id><?= e($sponsor['username'] ?? $sponsorFallback) ?></dd></div>
+                <div><dt>Sponsor name</dt><dd data-current-sponsor-name><?= e($sponsor['full_name'] ?? $sponsorFallback) ?></dd></div>
                 <div><dt>Email</dt><dd><?= e($u['email'] ?: '—') ?></dd></div>
                 <div><dt>Mobile number</dt><dd><?= e($u['mobile'] ?: '—') ?></dd></div>
                 <div><dt>Joining date</dt><dd><?= e(dmy($u['created_at'])) ?></dd></div>
