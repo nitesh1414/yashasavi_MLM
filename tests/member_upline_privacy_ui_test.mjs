@@ -50,15 +50,8 @@ function hiddenFrom(html, people) {
   return people.every(person => [person.username, person.full_name, person.email, person.mobile]
     .filter(Boolean).every(value => !html.toLowerCase().includes(value.toLowerCase())));
 }
-function sponsorContactHidden(html, person) {
-  return [person.email, person.mobile].filter(Boolean)
-    .every(value => !html.toLowerCase().includes(value.toLowerCase()));
-}
-async function sponsorFieldsMatch(page, username, name) {
-  const idField = page.locator('[data-current-sponsor-id]');
-  const nameField = page.locator('[data-current-sponsor-name]');
-  return await idField.count() === 1 && await nameField.count() === 1
-    && (await idField.innerText()).trim() === username && (await nameField.innerText()).trim() === name;
+function noSponsorFields(html) {
+  return !/data-current-sponsor-(?:id|name)|<(?:dt|td)\b[^>]*>\s*(?:sponsor(?:\s+(?:id|name))?|placement parent)\s*</i.test(html);
 }
 async function body(page, path) {
   const response = await page.goto(base + path, { waitUntil: 'domcontentloaded' });
@@ -127,8 +120,6 @@ try {
   await db.query('UPDATE users SET full_name=?,email=?,mobile=? WHERE id=?', [parent.full_name, parent.email, parent.mobile, parent.id]);
   const privatePeople = [parent, outsideSponsor, cross, privateChain, privateLeaf];
   const historicPeople = [...privatePeople, oldParent, former];
-  const privateExceptSponsor = privatePeople.filter(person => person.id !== cross.id);
-  const historicExceptSponsor = historicPeople.filter(person => person.id !== cross.id);
   const note = `Legacy ${parent.username.toLowerCase()} / ${oldParent.full_name} / ${oldParent.email} / ${oldParent.mobile}; ${former.username}; ${cross.username}; downline ${child.username}`;
   await db.query("INSERT INTO commissions (user_id,type,amount,bv,note,status,created_at) VALUES (?,'other',12.34,0,?,'credited',NOW())", [viewer.id, note]);
   await db.query("INSERT INTO wallet_transactions (user_id,type,amount,balance_after,ref_type,note,created_at) VALUES (?,'credit',12.34,12.34,'admin',?,NOW())", [viewer.id, note]);
@@ -175,20 +166,17 @@ try {
   check((await mp.locator('body').innerText()).includes(viewer.username), 'member login proves the website uses the fixture database');
 
   let html = await body(mp, '/user/index.php');
-  check(await sponsorFieldsMatch(mp, cross.username, cross.full_name)
-    && hiddenFrom(html, privateExceptSponsor) && sponsorContactHidden(html, cross),
-    'dashboard shows the current direct sponsor ID and name without exposing other upline details');
+  check(hiddenFrom(html, privatePeople) && noSponsorFields(html) && html.includes(viewer.username),
+    'dashboard shows the member’s own ID without the sponsor ID or name');
   html = await body(mp, '/user/profile.php');
-  check(await sponsorFieldsMatch(mp, cross.username, cross.full_name)
-    && hiddenFrom(html, privateExceptSponsor) && sponsorContactHidden(html, cross)
-    && !html.includes('Placement Parent') && html.includes(viewer.username),
-    'profile shows the current sponsor ID and name but not the placement parent or sponsor contact details');
+  check(hiddenFrom(html, privatePeople) && noSponsorFields(html) && html.includes(viewer.username),
+    'profile omits sponsor and placement-parent identities');
   html = await body(mp, '/user/profile.php?id=' + outsideSponsor.id);
-  check(await sponsorFieldsMatch(mp, cross.username, cross.full_name) && hiddenFrom(html, privateExceptSponsor),
-    'a member cannot select another account to change which sponsor is shown');
+  check(hiddenFrom(html, privatePeople) && noSponsorFields(html),
+    'a guessed account parameter cannot expose sponsor details');
 
-  // Sponsor edits take effect on the next request without revealing contacts,
-  // even for a blocked sponsor, and output must remain safe and usable on mobile.
+  // Relationship changes, blocked sponsors and unusual names must not cause
+  // the member dashboard or profile to reveal a sponsor, even on mobile.
   const specialName = '<b>&' + 'LONG'.repeat(24) + '</b>';
   try {
     await db.query("UPDATE users SET full_name=?,status='blocked' WHERE id=?", [specialName, outsideSponsor.id]);
@@ -196,38 +184,27 @@ try {
     await mp.setViewportSize({ width: 320, height: 844 });
     for (const path of ['/user/index.php', '/user/profile.php']) {
       html = await body(mp, path);
-      const field = mp.locator('[data-current-sponsor-name]');
-      const geometry = await field.evaluate(el => {
-        const rect = el.getBoundingClientRect();
-        return { pageWidth: document.documentElement.scrollWidth, viewport: innerWidth,
-          fieldWidth: el.clientWidth, fieldScroll: el.scrollWidth, left: rect.left, right: rect.right };
-      });
-      check(await sponsorFieldsMatch(mp, outsideSponsor.username, specialName)
-        && hiddenFrom(html, [parent, cross, privateChain, privateLeaf]) && sponsorContactHidden(html, outsideSponsor)
-        && await field.locator('b').count() === 0 && html.includes('&lt;b&gt;&amp;'),
-        `${path} reflects a changed, blocked sponsor and safely escapes their name`);
-      check(geometry.pageWidth <= geometry.viewport && geometry.fieldScroll <= geometry.fieldWidth + 1
-        && geometry.left >= 0 && geometry.right <= geometry.viewport + 1,
-        `${path} wraps a long sponsor name without mobile overflow`);
+      const geometry = await mp.evaluate(() => ({ pageWidth: document.documentElement.scrollWidth, viewport: innerWidth }));
+      check(hiddenFrom(html, privatePeople) && noSponsorFields(html) && !html.includes('LONG'.repeat(24)),
+        `${path} hides a changed, blocked sponsor with a special-character name`);
+      check(geometry.pageWidth <= geometry.viewport, `${path} remains usable at mobile width`);
     }
     await db.query('UPDATE users SET sponsor_id=? WHERE id=?', [parent.id, viewer.id]);
-    html = await body(mp, '/user/profile.php');
-    check(await sponsorFieldsMatch(mp, parent.username, parent.full_name)
-      && !html.includes('Placement Parent') && sponsorContactHidden(html, parent)
-      && hiddenFrom(html, [outsideSponsor, cross, privateChain, privateLeaf]),
-      'a placement parent who is also the sponsor appears only as the sponsor');
+    for (const path of ['/user/index.php', '/user/profile.php']) {
+      html = await body(mp, path);
+      check(hiddenFrom(html, privatePeople) && noSponsorFields(html),
+        `${path} hides the sponsor even when they are also the placement parent`);
+    }
 
     await db.query('UPDATE users SET sponsor_id=NULL WHERE id=?', [viewer.id]);
     for (const path of ['/user/index.php', '/user/profile.php']) {
       html = await body(mp, path);
-      check(await sponsorFieldsMatch(mp, '—', '—') && hiddenFrom(html, privatePeople),
-        `${path} shows dashes for a member without a sponsor`);
+      check(hiddenFrom(html, privatePeople) && noSponsorFields(html), `${path} handles a member without a sponsor`);
     }
     await db.query('UPDATE users SET sponsor_id=4294967295 WHERE id=?', [viewer.id]);
     for (const path of ['/user/index.php', '/user/profile.php']) {
-      await body(mp, path);
-      check(await sponsorFieldsMatch(mp, 'Unavailable', 'Unavailable'),
-        `${path} handles a missing sponsor record without inventing an identity`);
+      html = await body(mp, path);
+      check(hiddenFrom(html, privatePeople) && noSponsorFields(html), `${path} handles a missing sponsor record`);
     }
   } finally {
     await db.query('UPDATE users SET sponsor_id=? WHERE id=?', [cross.id, viewer.id]);
@@ -239,15 +216,15 @@ try {
   for (const path of ['/user/index.php', '/user/profile.php']) {
     const response = await signedOut.request.get(base + path, { maxRedirects: 0 });
     check(response.status() === 302 && response.headers().location.includes('login.php'),
-      `${path} requires member authentication before showing sponsor details`);
+      `${path} still requires member authentication`);
   }
   await signedOut.close();
   const rootContext = await makeContext({});
   const rootPage = await rootContext.newPage();
   await login(rootPage, '/login.php', 'login', root.username, 'User@123', 'user/index.php');
   for (const path of ['/user/index.php', '/user/profile.php']) {
-    await body(rootPage, path);
-    check(await sponsorFieldsMatch(rootPage, '—', '—'), `${path} shows no sponsor for the company root account`);
+    html = await body(rootPage, path);
+    check(noSponsorFields(html) && html.includes(root.username), `${path} shows the root account without sponsor fields`);
   }
   await rootContext.close();
 
@@ -297,10 +274,7 @@ try {
     '/user/order_view.php?id=' + orderResult.insertId, '/user/payout.php', '/user/payout-balance.php',
     '/user/receipt.php?statement=' + statement.insertId, '/user/receipt.php?statement=' + linkedStatement.insertId]) {
     html = await body(mp, path);
-    const dashboard = path === '/user/index.php';
-    check(hiddenFrom(html, dashboard ? historicExceptSponsor : historicPeople)
-      && (!dashboard || (sponsorContactHidden(html, cross) && await sponsorFieldsMatch(mp, cross.username, cross.full_name)))
-      && !html.includes(note) && html.includes('Details available from support.'),
+    check(hiddenFrom(html, historicPeople) && !html.includes(note) && html.includes('Details available from support.'),
       `${path} omits arbitrary text that can identify current, renamed or former uplines`);
   }
   html = await body(mp, '/user/earnings.php');
@@ -336,17 +310,17 @@ try {
   const np = await noJs.newPage();
   for (const path of ['/user/index.php', '/user/profile.php', '/user/team.php', '/user/tree.php']) {
     html = await body(np, path);
-    const sponsorView = path === '/user/index.php' || path === '/user/profile.php';
-    check(hiddenFrom(html, sponsorView ? privateExceptSponsor : privatePeople)
-      && (!sponsorView || (sponsorContactHidden(html, cross) && await sponsorFieldsMatch(np, cross.username, cross.full_name)))
-      && !html.includes('<dt>Upline</dt>'), `${path} has the intended sponsor visibility without JavaScript at mobile size`);
+    check(hiddenFrom(html, privatePeople) && noSponsorFields(html) && !html.includes('<dt>Upline</dt>'),
+      `${path} hides sponsor and upline details without JavaScript at mobile size`);
   }
 
   const lookup = (context, value) => context.request.get(base + '/api.php?action=sponsor&sid=' + encodeURIComponent(value));
-  for (const value of [parent.id, parent.username, parent.email]) {
-    const result = await lookup(mc, value);
-    check(JSON.stringify(await result.json()) === JSON.stringify({ found: true }) && result.headers()['cache-control'].includes('no-store'),
-      'member sponsor validation does not reveal an upline name or translate an ID/email into a username');
+  for (const person of [parent, cross]) {
+    for (const value of [person.id, person.username, person.email]) {
+      const result = await lookup(mc, value);
+      check(JSON.stringify(await result.json()) === JSON.stringify({ found: true }) && result.headers()['cache-control'].includes('no-store'),
+        'member sponsor validation does not reveal an upline name or translate an ID/email into a username');
+    }
   }
   const guest = await makeContext({});
   check(JSON.stringify(await (await lookup(guest, parent.id)).json()) === JSON.stringify({ found: true }),
@@ -392,9 +366,11 @@ try {
   const mixPage = await mixed.newPage();
   await login(mixPage, '/login.php', 'login', viewer.username, 'User@123', 'user/index.php');
   await login(mixPage, '/superadmin/login.php', 'username', 'superadmin', 'Super@123', 'superadmin/index.php');
-  html = await body(mixPage, '/user/tree.php');
-  check(hiddenFrom(html, privatePeople) && !html.includes('<dt>Sponsor</dt>'),
-    'member routes stay private even when the same browser also has a superadmin session');
+  for (const path of ['/user/index.php', '/user/profile.php', '/user/team.php', '/user/tree.php']) {
+    html = await body(mixPage, path);
+    check(hiddenFrom(html, privatePeople) && noSponsorFields(html),
+      `${path} stays private even when the browser also has a superadmin session`);
+  }
 
   response = await mc.request.get(base + '/user/add-member.php?ref=' + cross.username + '&leg=R', { maxRedirects: 0 });
   check(response.status() === 302, 'a guessed upline cannot be used as a selected member-panel position');
@@ -458,10 +434,11 @@ try {
   const newMemberContext = await makeContext({}); const newMemberPage = await newMemberContext.newPage();
   await login(newMemberPage, '/login.php', 'login', publicMember.username, publicMember.username, 'user/index.php');
   const newParent = await one('SELECT username,full_name,email,mobile FROM users WHERE id=?', [publicMember.placement_id]);
-  html = await body(newMemberPage, '/user/profile.php');
-  check(html.includes(publicMember.username) && await sponsorFieldsMatch(newMemberPage, cross.username, cross.full_name)
-    && sponsorContactHidden(html, cross) && (newParent.username === cross.username || hiddenFrom(html, [newParent])),
-    'a newly registered member sees their sponsor ID and name without unrelated placement details');
+  for (const path of ['/user/index.php', '/user/profile.php']) {
+    html = await body(newMemberPage, path);
+    check(html.includes(publicMember.username) && hiddenFrom(html, [cross, newParent]) && noSponsorFields(html),
+      `${path} hides sponsor and placement-parent identities for a newly registered member`);
+  }
   response = await newMemberContext.request.get(base + '/user/invoice.php?id=' + orderResult.insertId + '&ajax=1');
   check(response.status() === 404, 'a different member cannot read the fixture invoice');
 

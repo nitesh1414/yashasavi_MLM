@@ -1,10 +1,7 @@
 <?php
 /** My profile — personal, bank & KYC details */
 require_once __DIR__ . '/../includes/init.php';
-require_once __DIR__ . '/../includes/member_upline_privacy.php';
 $u = require_user();
-$sponsor = member_current_sponsor($u);
-$sponsorFallback = empty($u['sponsor_id']) ? '—' : 'Unavailable';
 
 if (is_post()) {
     verify_csrf();
@@ -188,8 +185,6 @@ $u = current_user(); // refreshed
             <div class="card-title">🌳 Network Position</div>
             <table class="kv-table" style="width:100%">
                 <tr><td>My User ID</td><td><b><?= e($u['username']) ?></b></td></tr>
-                <tr><td>Sponsor ID</td><td data-current-sponsor-id><?= e($sponsor['username'] ?? $sponsorFallback) ?></td></tr>
-                <tr><td>Sponsor name</td><td data-current-sponsor-name><?= e($sponsor['full_name'] ?? $sponsorFallback) ?></td></tr>
                 <tr><td>My Leg</td><td><?= $u['leg'] === 'L' ? badge('LEFT', 'info') : badge('RIGHT', 'warning') ?></td></tr>
             </table>
         </div>
