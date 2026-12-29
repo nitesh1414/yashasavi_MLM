@@ -479,13 +479,16 @@ require __DIR__ . '/../includes/dash_header.php';
     <div class="table-wrap" style="box-shadow:none">
         <table class="table table-dt">
             <thead>
-                <tr><th>Statement</th><th>Week</th><th>Generated</th><th>Report status</th><th>Members</th><th>Gross at generation</th><th>Net at generation</th><th>Not created at generation</th><th>Actions</th></tr>
+                <tr><th title="Statement ID">ID</th><th>Week</th><th>Generated</th><th title="Report status">Status</th><th>Members</th><th title="Gross at generation">Gross (gen.)</th><th title="Net at generation">Net (gen.)</th><th title="Requests not created at generation">Not created (gen.)</th><th>Actions</th></tr>
             </thead>
             <tbody>
-<?php foreach ($recentStatements as $st): ?>
+<?php foreach ($recentStatements as $st):
+    $fullWeek = payout_statement_week_label($st);
+    $shortWeek = payout_statement_week_label($st, true);
+?>
             <tr>
                 <td><b>#<?= (int)$st['id'] ?></b><?php if ($showHidden): ?><br><small>Hidden <?= e(dmy($st['hidden_at'], true)) ?> by #<?= (int)$st['hidden_by'] ?></small><?php endif; ?></td>
-                <td><?= payout_statement_week_label($st) ?></td>
+                <td data-order="<?= e($st['period_date']) ?>" data-search="<?= e($shortWeek . ' ' . $fullWeek) ?>" title="<?= e($fullWeek) ?>"><?= e($shortWeek) ?></td>
                 <td><?= dmy($st['run_ts'], true) ?></td>
                 <td><?php [$label, $style] = $st['superseded_by'] ? ['Superseded', 'secondary'] : weekly_report_status($st['report_status']); ?><?= badge($label, $style) ?></td>
                 <td><?= (int)$st['members_done'] + (int)$st['members_blocked'] ?></td>

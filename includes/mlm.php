@@ -735,14 +735,29 @@ function payout_statement($id)
                   WHERE s.id = ?", [(int)$id]);
 }
 
-/** Week label; older statements sometimes used an arbitrary cutoff date. */
-function payout_statement_week_label(array $statement)
+/** Week label; older statements sometimes used an arbitrary cutoff date.
+ * The compact form is for tables; the full form remains available for review. */
+function payout_statement_week_label(array $statement, $compact = false)
 {
     $sat = (string)$statement['period_date'];
     $date = DateTimeImmutable::createFromFormat('!Y-m-d', $sat, new DateTimeZone(APP_TIMEZONE));
-    if (!$date || $date->format('Y-m-d') !== $sat) { return 'Legacy cutoff (invalid date)'; }
-    if ($date->format('w') !== '6') { return 'Legacy cutoff ' . dmy($sat) . ' (not a Saturday)'; }
-    return 'from Sunday ' . dmy($date->modify('-6 days')->format('Y-m-d')) . ' - to Saturday ' . dmy($sat);
+    if (!$date || $date->format('Y-m-d') !== $sat) {
+        return $compact ? 'Legacy: invalid cutoff' : 'Legacy cutoff (invalid date)';
+    }
+    if ($date->format('w') !== '6') {
+        return $compact ? 'Legacy cutoff ' . $date->format('d M Y') . ' (not Sat)' : 'Legacy cutoff ' . dmy($sat) . ' (not a Saturday)';
+    }
+    $start = $date->modify('-6 days');
+    if ($compact) {
+        if ($start->format('Y') !== $date->format('Y')) {
+            return $start->format('d M Y') . ' – ' . $date->format('d M Y');
+        }
+        if ($start->format('m') !== $date->format('m')) {
+            return $start->format('d M') . ' – ' . $date->format('d M Y');
+        }
+        return $start->format('d') . '–' . $date->format('d M Y');
+    }
+    return 'from Sunday ' . dmy($start->format('Y-m-d')) . ' - to Saturday ' . dmy($sat);
 }
 
 /** A new weekly payout's state comes from both the report and its own

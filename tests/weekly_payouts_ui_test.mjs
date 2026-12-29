@@ -73,6 +73,14 @@ const daysBack = (date.getUTCDay() + 1) % 7 || 7;
 const saturday = dateShift(date, -daysBack);
 const day = d => d.toISOString().slice(0, 10);
 const sat = day(saturday), old = day(dateShift(saturday, -21)) + ' 12:00:00';
+const months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+const shortDate = d => `${String(d.getUTCDate()).padStart(2, '0')} ${months[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
+const shortWeek = end => {
+  const start = dateShift(end, -6);
+  if (start.getUTCFullYear() !== end.getUTCFullYear()) return `${shortDate(start)} – ${shortDate(end)}`;
+  if (start.getUTCMonth() !== end.getUTCMonth()) return `${shortDate(start).slice(0, 6)} – ${shortDate(end)}`;
+  return `${String(start.getUTCDate()).padStart(2, '0')}–${shortDate(end)}`;
+};
 const within = day(dateShift(saturday, -2)) + ' 12:00:00', after = day(dateShift(saturday, 1)) + ' 00:00:00';
 async function addIncome(id, amount, when) {
   const [insert] = await db.query("INSERT INTO commissions (user_id,type,amount,bv,note,status,created_at) VALUES (?,'binary',?,0,'Weekly UI fixture','credited',?)", [id,amount,when]);
@@ -199,6 +207,8 @@ try {
   const original = +run.statement_id;
   await sp.goto(base + '/superadmin/payouts.php?statement=' + original);
   const reportText = await sp.locator('#payoutStatement').innerText();
+  check(reportText.includes(`from Sunday ${shortDate(dateShift(saturday,-6))} - to Saturday ${shortDate(saturday)}`),
+    'the detailed statement retains its full Sunday-to-Saturday dates');
   check(reportText.includes('YSH100001') && !reportText.includes('YSH100002') && !reportText.includes('YSH100003'),
     'statement contains the qualified member, not manual-red or post-cutoff qualifiers');
   check(!(await sp.locator('body').innerText()).includes('manual activation alone') && reportText.includes('3000-self-bv'),
@@ -257,8 +267,80 @@ try {
         && +(await value("SELECT COUNT(*) FROM weekly_payout_reservations WHERE statement_id=? AND status='reserved'",[original])) === 1,
       action + ' rejects an otherwise valid stale submission');
   }
-  // Deletion is a reversible hide after a dependency review, not a financial operation.
+  // The listing is compact, but keeps full cutoff context and chronological sorting.
+  // These empty historical snapshots deliberately cross a year and sort differently
+  // by their displayed day numbers. They are removed before the hide rehearsal.
+  const sortFixtures = [];
+  for (const cutoff of ['2021-12-25', '2022-01-01', '2022-01-08']) {
+    const [fixture] = await db.query(`INSERT INTO payout_statements
+      (run_ts,period_date,total_gross,total_tds,total_admin,total_net,members_done,members_blocked,created_at)
+      VALUES (NOW(),?,0,0,0,0,0,0,NOW())`, [cutoff]);
+    sortFixtures.push(fixture.insertId);
+  }
+  // A zero date can survive in a legacy database, even if strict mode now
+  // prevents new ones. Simulate it only in this disposable connection.
+  const previousSqlMode = await value('SELECT @@SESSION.sql_mode');
+  try {
+    await db.query("SET SESSION sql_mode=''");
+    const [invalid] = await db.query(`INSERT INTO payout_statements
+      (run_ts,period_date,total_gross,total_tds,total_admin,total_net,members_done,members_blocked,created_at)
+      VALUES (NOW(),'0000-00-00',0,0,0,0,0,0,NOW())`);
+    sortFixtures.push(invalid.insertId);
+  } finally {
+    await db.query('SET SESSION sql_mode=?', [previousSqlMode]);
+  }
   await sp.goto(base + '/superadmin/payouts.php');
+  const statementsTable = sp.locator('#weeklyStatements table');
+  const expectedHeadings = ['ID','Week','Generated','Status','Members','Gross (gen.)','Net (gen.)','Not created (gen.)','Actions'];
+  const headings = (await statementsTable.locator('thead th').allTextContents()).map(text => text.trim());
+  check(equal(headings, expectedHeadings)
+      && await statementsTable.locator('thead th').nth(5).getAttribute('title') === 'Gross at generation'
+      && await statementsTable.locator('thead th').nth(6).getAttribute('title') === 'Net at generation'
+      && await statementsTable.locator('thead th').nth(7).getAttribute('title') === 'Requests not created at generation',
+    'statement table uses short headings while retaining generation-total context');
+  const listedRow = statementsTable.locator('tbody tr').filter({has:sp.locator(`a[href="payouts.php?statement=${original}"]`)});
+  const listedWeek = listedRow.locator('td').nth(1);
+  check((await listedWeek.innerText()) === shortWeek(saturday)
+      && await listedWeek.getAttribute('data-order') === sat
+      && (await listedWeek.getAttribute('title')).includes('from Sunday'),
+    'the Week cell shows short dates with the full label and ISO sorting key');
+  const crossYearWeek = statementsTable.locator('tbody tr').filter({
+    has:sp.locator(`a[href="payouts.php?statement=${sortFixtures[1]}"]`),
+  }).locator('td').nth(1);
+  check((await crossYearWeek.innerText()) === '26 Dec 2021 – 01 Jan 2022'
+      && await crossYearWeek.getAttribute('data-order') === '2022-01-01',
+    'a cross-year week displays both years in the table');
+  const invalidWeek = statementsTable.locator('tbody tr').filter({
+    has:sp.locator(`a[href="payouts.php?statement=${sortFixtures[3]}"]`),
+  }).locator('td').nth(1);
+  check((await invalidWeek.innerText()) === 'Legacy: invalid cutoff'
+      && await invalidWeek.getAttribute('title') === 'Legacy cutoff (invalid date)',
+    'a zero-date legacy cutoff displays an explicit warning');
+  const search = sp.locator('#weeklyStatements .dataTables_filter input');
+  const unfilteredRows = await statementsTable.locator('tbody tr').count();
+  for (const term of ['26 Dec 2021 – 01 Jan 2022', 'from Sunday 26 Dec 2021', 'Saturday 01 Jan 2022']) {
+    await search.fill(term);
+    await sp.waitForFunction(value => window.jQuery('#weeklyStatements table').DataTable().search() === value, term);
+    check(await crossYearWeek.isVisible() && await statementsTable.locator('tbody tr').count() < unfilteredRows,
+      'search finds the compact and full week labels: ' + term);
+  }
+  await search.fill('');
+  await sp.waitForFunction(() => window.jQuery('#weeklyStatements table').DataTable().search() === '');
+  await statementsTable.locator('thead th').nth(1).click();
+  const sortedWeeks = await statementsTable.locator('tbody tr td:nth-child(2)').evaluateAll(cells => cells.map(cell => cell.getAttribute('data-order')));
+  check(sortedWeeks.length >= 6 && equal(sortedWeeks, [...sortedWeeks].sort()),
+    'ascending Week sort follows ISO cutoffs across months and years, even with a legacy invalid date');
+  await statementsTable.locator('thead th').nth(1).click();
+  const descendingWeeks = await statementsTable.locator('tbody tr td:nth-child(2)').evaluateAll(cells => cells.map(cell => cell.getAttribute('data-order')));
+  check(equal(descendingWeeks, [...sortedWeeks].reverse()), 'descending Week sort follows the cutoff dates');
+  for (const width of [390,320]) {
+    await sp.setViewportSize({width, height:844});
+    check(await listedWeek.isVisible() && await sp.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+      width + 'px statement listing stays inside the phone viewport');
+  }
+  await sp.setViewportSize({width:1280, height:720});
+  await db.query('DELETE FROM payout_statements WHERE id IN (?)', [sortFixtures]);
+  // Deletion is a reversible hide after a dependency review, not a financial operation.
   const deleteLink = sp.locator(`#weeklyStatements a[href="payout_delete.php?id=${original}"]`);
   check(await deleteLink.count() === 1, 'the main weekly statement list offers Delete');
   await Promise.all([sp.waitForNavigation({waitUntil:'domcontentloaded'}), deleteLink.click()]);
@@ -308,6 +390,15 @@ try {
       && await sp.locator(`#weeklyStatements a[href="payouts.php?statement=${original}"]`).count() === 1
       && equal(await visibilityFinancialState(),beforeHide),
     'confirmed hide records reviewed dependencies and moves the entry to Hidden Statements without changing its business records');
+  const hiddenTable = sp.locator('#weeklyStatements table');
+  const hiddenWeek = hiddenTable.locator('tbody tr').filter({
+    has:sp.locator(`a[href="payouts.php?statement=${original}"]`),
+  }).locator('td').nth(1);
+  check(equal((await hiddenTable.locator('thead th').allTextContents()).map(text => text.trim()), expectedHeadings)
+      && (await hiddenWeek.innerText()) === shortWeek(saturday)
+      && await hiddenWeek.getAttribute('data-order') === sat
+      && (await hiddenWeek.getAttribute('title')).includes('from Sunday'),
+    'hidden statements use the same short headings, dates and sorting key');
   const badRestoreCsrf = await superCtx.request.post(base + '/superadmin/payout_delete.php', { form: {
     action:'restore',id:String(original),hide_id:String(event.id),_token:'invalid' },maxRedirects:0 });
   check([403,419].includes(badRestoreCsrf.status())
@@ -516,6 +607,13 @@ try {
   const noJsCtx = await newContext({ javaScriptEnabled:false, viewport:{width:390,height:844} });
   const noJsLogin = await postLoginWithoutFollowing(noJsCtx);
   const noJs = await noJsCtx.newPage();
+  await noJs.goto(base + '/superadmin/payouts.php');
+  const legacyWeek = noJs.locator('#weeklyStatements tbody tr').filter({
+    has:noJs.locator(`a[href="payouts.php?statement=${ambiguous.insertId}"]`),
+  }).locator('td').nth(1);
+  check((await legacyWeek.innerText()) === 'Legacy cutoff ' + shortDate(dateShift(saturday,-5)) + ' (not Sat)'
+      && (await legacyWeek.getAttribute('title')).includes('not a Saturday'),
+    'the no-JavaScript listing visibly warns about a legacy cutoff instead of inventing a week');
   await noJs.goto(base + '/superadmin/payout_delete.php?id=' + ambiguous.insertId);
   const beforeNoJsHide = await visibilityFinancialState();
   check(noJsLogin.status() === 302 && await noJs.locator('input[name=confirm_hide]').count() === 1
@@ -527,6 +625,11 @@ try {
   check(+(await value('SELECT COUNT(*) FROM weekly_payout_statement_hides WHERE statement_id=? AND active_hide=1',[ambiguous.insertId])) === 1
       && equal(await visibilityFinancialState(),beforeNoJsHide),
     'confirmed no-JavaScript hide leaves the legacy statement and financial records intact');
+  const hiddenLegacyWeek = noJs.locator('#weeklyStatements tbody tr').filter({
+    has:noJs.locator(`a[href="payouts.php?statement=${ambiguous.insertId}"]`),
+  }).locator('td').nth(1);
+  check((await hiddenLegacyWeek.innerText()) === 'Legacy cutoff ' + shortDate(dateShift(saturday,-5)) + ' (not Sat)',
+    'the hidden no-JavaScript listing also displays the legacy cutoff warning');
   await clickAndNavigate(noJs, 'Restore');
   check(+(await value('SELECT COUNT(*) FROM weekly_payout_statement_hides WHERE statement_id=? AND active_hide IS NULL',[ambiguous.insertId])) === 1
       && equal(await visibilityFinancialState(),beforeNoJsHide),
