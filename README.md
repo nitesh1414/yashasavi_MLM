@@ -341,8 +341,10 @@ and deletion safeguards. The delivery-table UI adds no new database migration.
 In My Team, **All** means the full placement downline, **Left** and **Right**
 mean the respective placement subtrees, and **Direct** means members sponsored
 by the logged-in member, including directs placed elsewhere. Leg labels are
-relative to the logged-in member. DataTables retain their global search, sorting
-and pagination, without per-column filter text boxes.
+relative to the logged-in member. Mobile numbers are not displayed in the team
+list; the page's search can still find a member by a known mobile number.
+DataTables retain their global search, sorting and pagination, without per-column
+filter text boxes.
 
 The Rank card displays the member's saved current rank, with an optional image
 uploaded under Superadmin → Ranks. Rank images are decoded and saved as PNG;

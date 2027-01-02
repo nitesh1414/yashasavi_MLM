@@ -37,7 +37,7 @@ if ($search !== '') {
     $params[] = '%' . $search . '%';
     $params[] = '%' . $search . '%';
 }
-$rows = q_all("SELECT u.id,u.username,u.full_name,u.mobile,u.path,u.is_active,u.status,u.self_bv,u.created_at
+$rows = q_all("SELECT u.id,u.username,u.full_name,u.path,u.is_active,u.status,u.self_bv,u.created_at
                FROM users u WHERE $where ORDER BY u.id DESC", $params);
 // A directly sponsored member can also be an upline after a placement or
 // sponsor change. Keep that identity out of every member-facing team view.
@@ -89,7 +89,7 @@ require __DIR__ . '/../includes/dash_header.php';
             ?>
             <tr data-team-member="<?= (int)$r['id'] ?>">
                 <td><b><?= e($r['username']) ?></b></td>
-                <td><?= e($r['full_name']) ?><br><small style="color:#000"><?= e($r['mobile']) ?></small></td>
+                <td><?= e($r['full_name']) ?></td>
                 <td><?= $relativeLeg === 'L' ? badge('Left', 'info') : ($relativeLeg === 'R' ? badge('Right', 'warning') : badge('Outside downline', 'secondary')) ?></td>
                 <td data-order="<?= (float)$r['self_bv'] ?>"><?= bv($r['self_bv']) ?></td>
                 <td>

@@ -239,6 +239,44 @@ try {
     && await mp.locator('[data-team-member="' + direct.id + '"]').count() === 1,
     'direct referrals retain outside directs but exclude a placement ancestor sponsored by the viewer');
 
+  const visibleTeam = [child, descendant, secondDescendant, direct];
+  const teamViews = [['all', child], ['left', child], ['right', descendant], ['direct', direct], ['downline', child]];
+  for (const [type, person] of teamViews) {
+    html = await body(mp, '/user/team.php?type=' + type);
+    const row = mp.locator(`[data-team-member="${person.id}"]`);
+    const nameCell = row.locator('td').nth(1);
+    check(await row.count() === 1 && (await nameCell.innerText()) === person.full_name
+      && await nameCell.locator('br, small').count() === 0
+      && visibleTeam.every(member => !html.includes(member.mobile)),
+      `My Team ${type} shows the name but omits team mobile numbers from the HTML`);
+  }
+  await body(mp, '/user/team.php?type=direct');
+  const teamHeadings = (await mp.locator('.team-list-table th').allTextContents()).map(text => text.trim());
+  check(JSON.stringify(teamHeadings) === JSON.stringify(['User', 'Name', 'Leg relative to you', 'Self BV', 'Status', 'Joined']),
+    'all other My Team columns remain available');
+  await mp.locator('.dataTables_filter input').fill(direct.mobile);
+  await mp.waitForFunction(value => window.jQuery('.team-list-table').DataTable().search() === value, direct.mobile);
+  check(await mp.locator(`[data-team-member="${direct.id}"]`).count() === 0,
+    'the browser table cannot find a mobile number that is no longer in its rows');
+  await mp.locator('.dataTables_filter input').fill(direct.full_name);
+  await mp.waitForFunction(value => window.jQuery('.team-list-table').DataTable().search() === value, direct.full_name);
+  check(await mp.locator(`[data-team-member="${direct.id}"]`).count() === 1,
+    'the browser table can still search by name');
+  await mp.locator('.dataTables_filter input').fill('');
+  await mp.waitForFunction(() => window.jQuery('.team-list-table').DataTable().search() === '');
+  for (const [label, term] of [['user ID', direct.username], ['name', direct.full_name], ['known mobile number', direct.mobile]]) {
+    await mp.locator('#team-search').fill(term);
+    await Promise.all([mp.waitForNavigation({ waitUntil: 'domcontentloaded' }), mp.locator('.filter-form button[type=submit]').click()]);
+    const foundDirect = mp.locator(`[data-team-member="${direct.id}"]`);
+    check(new URL(mp.url()).searchParams.get('type') === 'direct' && await foundDirect.count() === 1
+      && (await foundDirect.locator('td').nth(1).innerText()) === direct.full_name
+      && !(await foundDirect.innerText()).includes(direct.mobile),
+      `page search still finds the member by ${label} without displaying the mobile number`);
+  }
+  check((await one('SELECT mobile FROM users WHERE id=?', [child.id])).mobile === child.mobile
+    && (await one('SELECT mobile FROM users WHERE id=?', [direct.id])).mobile === direct.mobile,
+    'viewing My Team does not change saved mobile numbers');
+
   html = await body(mp, '/user/tree.php');
   check(hiddenFrom(html, privatePeople) && !html.includes('<dt>Upline</dt>') && !html.includes('<dt>Sponsor</dt>')
     && await mp.locator('.t-node.private').count() === 3 && html.includes(descendant.username) && html.includes(secondDescendant.username),
@@ -313,6 +351,19 @@ try {
     check(hiddenFrom(html, privatePeople) && noSponsorFields(html) && !html.includes('<dt>Upline</dt>'),
       `${path} hides sponsor and upline details without JavaScript at mobile size`);
   }
+  for (const [type, person] of teamViews) {
+    html = await body(np, '/user/team.php?type=' + type);
+    const nameCell = np.locator(`[data-team-member="${person.id}"] td`).nth(1);
+    check((await nameCell.innerText()) === person.full_name && visibleTeam.every(member => !html.includes(member.mobile)),
+      `My Team ${type} omits mobile numbers without JavaScript`);
+  }
+  await body(np, '/user/team.php?type=direct');
+  await np.locator('#team-search').fill(direct.mobile);
+  await Promise.all([np.waitForNavigation({ waitUntil: 'domcontentloaded' }), np.locator('.filter-form button[type=submit]').click()]);
+  const noJsResult = np.locator(`[data-team-member="${direct.id}"]`);
+  check((await noJsResult.locator('td').nth(1).innerText()) === direct.full_name
+    && !(await noJsResult.innerText()).includes(direct.mobile),
+    'search by known mobile still works without JavaScript and does not display it in the result row');
 
   const lookup = (context, value) => context.request.get(base + '/api.php?action=sponsor&sid=' + encodeURIComponent(value));
   for (const person of [parent, cross]) {
@@ -346,6 +397,7 @@ try {
   html = await body(sp, '/superadmin/user_view.php?id=' + viewer.id);
   check(html.includes(parent.username) && html.includes(cross.username) && html.includes(cross.full_name) && html.includes(former.username),
     'superadmin member details retain current relationships and unmodified historical KYC notes');
+  check(html.includes(viewer.mobile), 'superadmin member details still display the saved mobile number');
   const embeddedTip = await sp.locator('.t-node.root .t-tip').first().textContent();
   check(embeddedTip.includes('Sponsor') && embeddedTip.includes(cross.username)
     && embeddedTip.includes('Upline') && embeddedTip.includes(parent.username),
